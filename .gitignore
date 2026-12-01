@@ -1,0 +1,7 @@
+.DS_Store
+DerivedData/
+.build/
+.build-cache/
+xcuserdata/
+*.xcuserstate
+LocalSoundPacks/
