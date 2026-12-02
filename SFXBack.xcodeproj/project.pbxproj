@@ -11,6 +11,7 @@
 		4EEA4DCFAA07E0CC0CB4D44B /* PeakMeter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 379F287368824AC6C53F633A /* PeakMeter.swift */; };
 		60BE6EB169DD61E5AC1CE8EA /* AudioProcess.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D7BDDF659A1F233BCE98AED /* AudioProcess.swift */; };
 		BA9183DAAE5E416585364402 /* SoundPack.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCF5A6A975CD43ADA551331A /* SoundPack.swift */; };
+		7D3F26C559CF4FE1A410880A /* AlertReplacement.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D3F26C559CF4FE1A410880B /* AlertReplacement.swift */; };
 		70BCB16159C53E2CDC5D9927 /* SoundPreviewSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0DC0CE3E244E305B35573A /* SoundPreviewSection.swift */; };
 		8E1AD7E1B8ACE10094E2C98B /* DiagnosticsSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D39534925977300DFBBCEB5 /* DiagnosticsSection.swift */; };
 		B20820B5C63D4BBF132E817F /* ProcessTap.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A4C12BE782A4727F500FBF4 /* ProcessTap.swift */; };
@@ -25,6 +26,7 @@
 		8D39534925977300DFBBCEB5 /* DiagnosticsSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticsSection.swift; sourceTree = "<group>"; };
 		9D7BDDF659A1F233BCE98AED /* AudioProcess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioProcess.swift; sourceTree = "<group>"; };
 		DCF5A6A975CD43ADA551331A /* SoundPack.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoundPack.swift; sourceTree = "<group>"; };
+		7D3F26C559CF4FE1A410880B /* AlertReplacement.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlertReplacement.swift; sourceTree = "<group>"; };
 		CC0DC0CE3E244E305B35573A /* SoundPreviewSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoundPreviewSection.swift; sourceTree = "<group>"; };
 		CD28F69146F94844EB6DFFBD /* DiagnosticsModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticsModel.swift; sourceTree = "<group>"; };
 		D0F0ABF0C65969BEEEFED4A0 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
@@ -77,6 +79,7 @@
 			isa = PBXGroup;
 			children = (
 				DCF5A6A975CD43ADA551331A /* SoundPack.swift */,
+				7D3F26C559CF4FE1A410880B /* AlertReplacement.swift */,
 				CC0DC0CE3E244E305B35573A /* SoundPreviewSection.swift */,
 			);
 			path = Preview;
@@ -148,6 +151,7 @@
 				B20820B5C63D4BBF132E817F /* ProcessTap.swift in Sources */,
 				FA412D923849804EBB43D32E /* SFXBackApp.swift in Sources */,
 				BA9183DAAE5E416585364402 /* SoundPack.swift in Sources */,
+				7D3F26C559CF4FE1A410880A /* AlertReplacement.swift in Sources */,
 				70BCB16159C53E2CDC5D9927 /* SoundPreviewSection.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

@@ -1,4 +1,5 @@
 import CoreAudio
+import Dispatch
 import Foundation
 
 final class ProcessTap {
@@ -100,5 +101,35 @@ final class ProcessTap {
             AudioHardwareDestroyProcessTap(tapID)
             tapID = kAudioObjectUnknown
         }
+    }
+}
+
+
+struct TapStatistics: Sendable {
+    let meter: PeakMeter
+    let sampleRate: Double
+    let channelCount: UInt32
+}
+
+actor ProcessTapWorker {
+    // Core Audio can wait for a system authorization or a process to emit audio.
+    private let queue = DispatchSerialQueue(label: "com.shawnrain.sfxback.process-tap")
+    nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
+
+    private var tap: ProcessTap?
+
+    func start(process: AudioProcess) throws -> TapStatistics {
+        let tap = try ProcessTap(process: process)
+        self.tap = tap
+        return TapStatistics(
+            meter: tap.meter,
+            sampleRate: tap.format.mSampleRate,
+            channelCount: tap.format.mChannelsPerFrame
+        )
+    }
+
+    func stop() {
+        tap?.stop()
+        tap = nil
     }
 }

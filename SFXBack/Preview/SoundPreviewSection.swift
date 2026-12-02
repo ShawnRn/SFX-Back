@@ -1,8 +1,11 @@
+import AppKit
 import AVFoundation
 import SwiftUI
 import UniformTypeIdentifiers
 
 struct SoundPreviewSection: View {
+    let alertReplacement: AlertReplacement
+
     private enum ImportMode {
         case audio, folder
 
@@ -57,10 +60,20 @@ struct SoundPreviewSection: View {
                 }
                 .disabled(selection == nil)
                 if let selection, SoundPack.canInstallAsAlert(selection) {
-                    Button("安装为系统提示音") {
-                        installAlert(selection)
+                    Button("设为系统提示音") {
+                        enableAlert(selection)
                     }
                 }
+            }
+            if let activeName = alertReplacement.activeName {
+                LabeledContent("已启用系统提示音", value: activeName)
+                HStack {
+                    Button("测试系统提示音") { NSSound.beep() }
+                    Button("恢复原提示音") { alertReplacement.disable() }
+                }
+            }
+            if let error = alertReplacement.errorMessage {
+                Text(error).foregroundStyle(.secondary)
             }
             if let message {
                 Text(message)
@@ -135,19 +148,15 @@ struct SoundPreviewSection: View {
         }
     }
 
-    private func installAlert(_ selection: URL) {
-        let directory = URL.libraryDirectory.appending(path: "Sounds", directoryHint: .isDirectory)
+    private func enableAlert(_ selection: URL) {
         do {
-            let installed = try withSelectedFileAccess(selection) {
+            try withSelectedFileAccess(selection) {
                 _ = try AVAudioPlayer(contentsOf: selection)
-                return try SoundPack.installAlert(from: selection, in: directory)
+                try alertReplacement.enable(source: selection)
             }
-            let name = installed.deletingPathExtension().lastPathComponent
-            message = "已安装 \(name)。请在系统设置「声音」里选择。"
-        } catch let error as CocoaError where error.code == .fileWriteFileExists {
-            message = "同名提示音已存在。"
+            message = nil
         } catch {
-            message = "安装失败。\(error.localizedDescription)"
+            message = "启用失败。\(error.localizedDescription)"
         }
     }
 

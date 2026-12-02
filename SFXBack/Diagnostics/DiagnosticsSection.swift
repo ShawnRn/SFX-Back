@@ -11,28 +11,31 @@ struct DiagnosticsSection: View {
                     Text(process.label).tag(Optional(process.id))
                 }
             }
-            .disabled(model.isMonitoring)
+            .disabled(model.isBusy)
 
             HStack {
                 Button("刷新进程") {
                     model.refresh()
                 }
-                .disabled(model.isMonitoring)
+                .disabled(model.isBusy)
 
                 if model.isMonitoring {
-                    Button("停止监听") {
+                    Button(model.isStarting ? "取消启动" : "停止监听") {
                         model.stop()
                     }
                 } else {
                     Button("开始监听") {
                         model.start()
                     }
-                    .disabled(model.selectedProcessID == nil)
+                    .disabled(model.isBusy || model.selectedProcessID == nil)
                 }
             }
 
-            if let tap = model.tap {
-                TapReadings(tap: tap)
+            if model.isStarting {
+                Text("正在启动监听。").foregroundStyle(.secondary)
+            }
+            if let statistics = model.statistics {
+                TapReadings(statistics: statistics)
             }
             if let errorMessage = model.errorMessage {
                 Text(errorMessage)
@@ -52,16 +55,16 @@ struct DiagnosticsSection: View {
 }
 
 private struct TapReadings: View {
-    let tap: ProcessTap
+    let statistics: TapStatistics
 
     var body: some View {
-        LabeledContent("采样格式", value: "\(Int(tap.format.mSampleRate)) Hz · \(tap.format.mChannelsPerFrame) 声道")
+        LabeledContent("采样格式", value: "\(statistics.sampleRate.formatted(.number.precision(.fractionLength(0)))) Hz · \(statistics.channelCount) 声道")
         TimelineView(.periodic(from: .now, by: 0.25)) { _ in
-            let peak = tap.meter.peak
-            let callbacks = tap.meter.callbackCount
+            let peak = statistics.meter.peak
+            let callbacks = statistics.meter.callbackCount
             LabeledContent("会话峰值", value: peak > 0 ? (20 * log10(peak)).formatted(.number.precision(.fractionLength(1))) + " dBFS" : "—")
                 .monospacedDigit()
-            LabeledContent("有声缓冲 / 回调", value: "\(tap.meter.audibleBufferCount) / \(callbacks)")
+            LabeledContent("有声缓冲 / 回调", value: "\(statistics.meter.audibleBufferCount) / \(callbacks)")
                 .monospacedDigit()
             if callbacks == 0 {
                 Text("等待音频回调。请触发目标音效，或检查系统音频录制权限。")

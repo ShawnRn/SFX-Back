@@ -1,7 +1,7 @@
 import CoreAudio
 import Darwin
 
-struct AudioProcess: Identifiable {
+struct AudioProcess: Identifiable, Sendable {
     let id: AudioObjectID
     let pid: pid_t
     let name: String
