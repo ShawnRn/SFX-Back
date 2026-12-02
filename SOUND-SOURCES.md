@@ -46,3 +46,5 @@ Catalina 的 `Core.pkg` 清单中，Core Audio 的 Finder 目录只有「移到�
 Finder 的跨卷拖放和按住 ⌘ 拖放分别对应复制与移动。[Apple Finder 使用手册](https://support.apple.com/guide/mac-help/organize-files-in-folders-mh26885/mac)
 
 对每个场景记录实际音频进程、是否观察到 PCM、命中的素材及是否出现双响。跨卷和同卷的结果独立记录。
+
+在 macOS 27.2.1 实机上，隔离目录中的普通粘贴、撤回、同卷移动和撤回移动均识别为系统 `system/Volume Mount.aif`。这里比对的是该系统实际送出的样本。前 Big Sur 系统同一操作对应的播放行为仍待历史实机核对。

@@ -22,6 +22,7 @@ struct InterfaceSoundRules: Sendable {
         let replacement: [StereoFrame]
         let fingerprint: [Float]
         let fingerprintStart: Int
+        let isFinderOperationCue: Bool
     }
 
     static let systemFolder = URL(
@@ -77,7 +78,8 @@ struct InterfaceSoundRules: Sendable {
             let probe = onset[start ..< start + fingerprintLength]
             return Rule(
                 name: entry.name, original: original, replacement: replacement,
-                fingerprint: probe.map { $0 / norm }, fingerprintStart: start
+                fingerprint: probe.map { $0 / norm }, fingerprintStart: start,
+                isFinderOperationCue: entry.current == "system/Volume Mount.aif"
             )
         }
         guard !rules.isEmpty else {

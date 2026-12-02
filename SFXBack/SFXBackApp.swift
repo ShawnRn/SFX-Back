@@ -5,6 +5,7 @@ import SwiftUI
 struct SFXBackApp: App {
     @State private var alertReplacement = AlertReplacement()
     @State private var diagnostics = DiagnosticsModel()
+    @State private var fileMoves = FileMoveSounds()
     @AppStorage("soundPackPath") private var soundPackPath = ""
     @Environment(\.openWindow) private var openWindow
 
@@ -12,6 +13,7 @@ struct SFXBackApp: App {
         Window("SFX Back", id: "diagnostics") {
             Form {
                 InterfaceReplacementSection(model: diagnostics, packPath: soundPackPath)
+                FileMoveSection(model: fileMoves, diagnostics: diagnostics, packPath: soundPackPath)
                 SoundPreviewSection(alertReplacement: alertReplacement)
                 DiagnosticsSection(model: diagnostics)
             }
@@ -48,8 +50,12 @@ struct SFXBackApp: App {
                 }
                 .disabled(diagnostics.isBusy)
             }
+            if fileMoves.isEnabled {
+                Button("停止文件移动补播") { fileMoves.stop() }
+            }
             Divider()
             Button("退出 SFX Back") {
+                fileMoves.stop()
                 diagnostics.stop()
                 NSApp.terminate(nil)
             }

@@ -1,4 +1,5 @@
 import Accelerate
+import Dispatch
 import Synchronization
 
 /// Owned by the audio processing queue. The UI observes only the atomic counters.
@@ -14,6 +15,7 @@ final class InterfaceSoundRouter {
         let ruleCounts: [Counter]
         let replacements = Atomic<UInt64>(0)
         let lastRule = Atomic<Int>(-1)
+        let lastFinderOperationAt = Atomic<UInt64>(0)
         let renderedFrames = Atomic<UInt64>(0)
         let incompatibleBuffers = Atomic<Bool>(false)
         let missedPlaybackDeadline = Atomic<Bool>(false)
@@ -595,6 +597,9 @@ final class InterfaceSoundRouter {
     private func append(_ match: Match) {
         matches.append(match)
         status.lastRule.store(match.rule, ordering: .relaxed)
+        if rules.rules[match.rule].isFinderOperationCue {
+            status.lastFinderOperationAt.store(DispatchTime.now().uptimeNanoseconds, ordering: .relaxed)
+        }
         _ = status.ruleCounts[match.rule].value.wrappingAdd(1, ordering: .relaxed)
         _ = status.replacements.wrappingAdd(1, ordering: .relaxed)
     }

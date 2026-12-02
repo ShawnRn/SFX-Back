@@ -14,6 +14,9 @@
 		7D3F26C559CF4FE1A410880A /* AlertReplacement.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D3F26C559CF4FE1A410880B /* AlertReplacement.swift */; };
 		70BCB16159C53E2CDC5D9927 /* SoundPreviewSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0DC0CE3E244E305B35573A /* SoundPreviewSection.swift */; };
 		D84A6447AF8E441599F11403 /* InterfaceReplacementSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = D84A6447AF8E441599F11503 /* InterfaceReplacementSection.swift */; };
+		328D680089CE4D8FAE440002 /* FileMoveSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 328D680089CE4D8FAE440012 /* FileMoveSection.swift */; };
+		328D680089CE4D8FAE440001 /* FileMoveSounds.swift in Sources */ = {isa = PBXBuildFile; fileRef = 328D680089CE4D8FAE440011 /* FileMoveSounds.swift */; };
+		328D680089CE4D8FAE440000 /* FileMoveMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 328D680089CE4D8FAE440010 /* FileMoveMonitor.swift */; };
 		D84A6447AF8E441599F11402 /* SystemSoundOutput.swift in Sources */ = {isa = PBXBuildFile; fileRef = D84A6447AF8E441599F11502 /* SystemSoundOutput.swift */; };
 		D84A6447AF8E441599F11701 /* InterfaceAudioPipeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = D84A6447AF8E441599F11801 /* InterfaceAudioPipeline.swift */; };
 		D84A6447AF8E441599F11401 /* InterfaceSoundRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = D84A6447AF8E441599F11501 /* InterfaceSoundRouter.swift */; };
@@ -29,6 +32,9 @@
 		4A4C12BE782A4727F500FBF4 /* ProcessTap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProcessTap.swift; sourceTree = "<group>"; };
 		7251AB4E4FA009B3471C4FF4 /* SFXBack.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SFXBack.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		D84A6447AF8E441599F11503 /* InterfaceReplacementSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InterfaceReplacementSection.swift; sourceTree = "<group>"; };
+		328D680089CE4D8FAE440012 /* FileMoveSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileMoveSection.swift; sourceTree = "<group>"; };
+		328D680089CE4D8FAE440011 /* FileMoveSounds.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileMoveSounds.swift; sourceTree = "<group>"; };
+		328D680089CE4D8FAE440010 /* FileMoveMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileMoveMonitor.swift; sourceTree = "<group>"; };
 		D84A6447AF8E441599F11502 /* SystemSoundOutput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemSoundOutput.swift; sourceTree = "<group>"; };
 		D84A6447AF8E441599F11801 /* InterfaceAudioPipeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InterfaceAudioPipeline.swift; sourceTree = "<group>"; };
 		D84A6447AF8E441599F11501 /* InterfaceSoundRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InterfaceSoundRouter.swift; sourceTree = "<group>"; };
@@ -51,6 +57,7 @@
 				D0F0ABF0C65969BEEEFED4A0 /* Info.plist */,
 				F73B2C8993CCDB964CEBF43A /* SFXBackApp.swift */,
 				4EC6CDB9AB0ECF283F3BEF59 /* Diagnostics */,
+				328D680089CE4D8FAE440030 /* FileMoves */,
 				EE836D1C6EA5895902D8B458 /* Preview */,
 			);
 			path = SFXBack;
@@ -98,6 +105,16 @@
 				CC0DC0CE3E244E305B35573A /* SoundPreviewSection.swift */,
 			);
 			path = Preview;
+			sourceTree = "<group>";
+		};
+		328D680089CE4D8FAE440030 /* FileMoves */ = {
+			isa = PBXGroup;
+			children = (
+				328D680089CE4D8FAE440012 /* FileMoveSection.swift */,
+				328D680089CE4D8FAE440011 /* FileMoveSounds.swift */,
+				328D680089CE4D8FAE440010 /* FileMoveMonitor.swift */,
+			);
+			path = FileMoves;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -162,6 +179,9 @@
 				CD8F9FCACCF5F6C959B54875 /* CoreAudioStatus.swift in Sources */,
 				2D1AE2B5FBFAF0103449C3B9 /* DiagnosticsModel.swift in Sources */,
 				D84A6447AF8E441599F11403 /* InterfaceReplacementSection.swift in Sources */,
+				328D680089CE4D8FAE440002 /* FileMoveSection.swift in Sources */,
+				328D680089CE4D8FAE440001 /* FileMoveSounds.swift in Sources */,
+				328D680089CE4D8FAE440000 /* FileMoveMonitor.swift in Sources */,
 				D84A6447AF8E441599F11402 /* SystemSoundOutput.swift in Sources */,
 				D84A6447AF8E441599F11701 /* InterfaceAudioPipeline.swift in Sources */,
 				D84A6447AF8E441599F11401 /* InterfaceSoundRouter.swift in Sources */,
