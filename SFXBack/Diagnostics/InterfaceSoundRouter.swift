@@ -34,6 +34,22 @@ final class InterfaceSoundRouter {
         let right: ChannelFit
         var cutoff: Int? = nil
         var tail: TailGain? = nil
+        var phase: PhaseFit? = nil
+        var phaseTransition: PhaseTransition? = nil
+    }
+
+    private struct PhaseTransition {
+        let phase: PhaseFit?
+        let gain: TailGain?
+        let start: Int
+    }
+
+    private struct PhaseFit {
+        let steps: Int
+        let gain: Frame
+
+        var offset: Int { steps >= 0 ? steps / phaseCount : (steps - phaseCount + 1) / phaseCount }
+        var phase: Int { steps - offset * phaseCount }
     }
 
     private struct TailGain {
@@ -125,6 +141,8 @@ final class InterfaceSoundRouter {
         }
     }
 
+    private static let phaseCount = 16
+    private let phases: [[[Frame]]]
     private let rules: InterfaceSoundRules
     var lookAhead: Int { rules.lookAhead }
     let status: Status
@@ -140,15 +158,47 @@ final class InterfaceSoundRouter {
     private var failedProbes = 0
     private var framesUntilInterruptionCheck = 0
     private var nextTailSlot = 0
+    private var nextPhaseSlot = 0
+    private var phaseUpdateFrames = 0
+    private var fitInput: [Frame]
 
     init(rules: InterfaceSoundRules) {
         self.rules = rules
+        phases = Self.makePhaseBank(rules)
+        fitInput = Array(repeating: Frame(), count: rules.rules[0].fingerprint.count)
         status = Status(ruleNames: rules.rules.map(\.name))
         let length = rules.rules[0].fingerprint.count
         history = Array(repeating: Frame(), count: rules.lookAhead + 2 * rules.radius + length + 1)
         probe = Array(repeating: 0, count: length + 2 * rules.radius)
         dotProducts = Array(repeating: 0, count: 2 * rules.radius + 1)
         matches.reserveCapacity(Self.maximumMatches)
+    }
+
+    private static func makePhaseBank(_ rules: InterfaceSoundRules) -> [[[Frame]]] {
+        func sinc(_ value: Double) -> Double {
+            abs(value) < 1e-8 ? 1 : sin(.pi * value) / (.pi * value)
+        }
+        let radius = 6
+        let kernels = (1 ..< phaseCount).map { phase in
+            (-radius ... radius).map { tap -> Float in
+                let offset = Double(phase) / Double(phaseCount) - Double(tap)
+                return Float(sinc(offset) * sinc(offset / Double(radius + 1)))
+            }
+        }
+        return rules.rules.map { rule in
+            [rule.original] + kernels.map { coefficients in
+                rule.original.indices.map { index in
+                    var sample = Frame()
+                    for tap in -radius ... radius {
+                        let source = index + tap
+                        guard rule.original.indices.contains(source) else { continue }
+                        sample.left += coefficients[tap + radius] * rule.original[source].left
+                        sample.right += coefficients[tap + radius] * rule.original[source].right
+                    }
+                    return sample
+                }
+            }
+        }
     }
 
     func process(_ input: Frame) -> Frame {
@@ -163,6 +213,11 @@ final class InterfaceSoundRouter {
             framesUntilInterruptionCheck = Self.interruptionWindow
         }
         framesUntilInterruptionCheck -= 1
+        if phaseUpdateFrames == 0 {
+            refreshPhase(at: position)
+            phaseUpdateFrames = max(1, rules.lookAhead / 15)
+        }
+        phaseUpdateFrames -= 1
 
         var result = history[position % history.count]
         var index = matches.count
@@ -316,17 +371,36 @@ final class InterfaceSoundRouter {
 
     private func removeOriginal(_ active: Match, at position: Int, from result: inout Frame) {
         if let cutoff = active.cutoff, position >= cutoff { return }
-        let expected = predictedOriginal(active, at: position)
+        var expected = predictedOriginal(active, at: position)
         if let gain = active.tail?.at(position) {
-            result.left -= gain.left * expected.left
-            result.right -= gain.right * expected.right
-        } else {
-            result.left -= expected.left
-            result.right -= expected.right
+            expected.left *= gain.left
+            expected.right *= gain.right
         }
+        if let transition = active.phaseTransition, position < transition.start + Self.interruptionWindow {
+            var previous = predictedOriginal(active, using: transition.phase, at: position)
+            if let gain = transition.gain?.at(position) {
+                previous.left *= gain.left
+                previous.right *= gain.right
+            }
+            let t = max(0, Float(position - transition.start) / Float(Self.interruptionWindow))
+            expected.left = previous.left + (expected.left - previous.left) * t
+            expected.right = previous.right + (expected.right - previous.right) * t
+        }
+        result.left -= expected.left
+        result.right -= expected.right
     }
 
     private func predictedOriginal(_ active: Match, at position: Int) -> Frame {
+        predictedOriginal(active, using: active.phase, at: position)
+    }
+
+    private func predictedOriginal(_ active: Match, using phase: PhaseFit?, at position: Int) -> Frame {
+        if let fit = phase {
+            let samples = phases[active.rule][fit.phase]
+            let index = position - active.originalStart + fit.offset
+            guard samples.indices.contains(index) else { return Frame() }
+            return Frame(left: samples[index].left * fit.gain.left, right: samples[index].right * fit.gain.right)
+        }
         let samples = rules.rules[active.rule].original
         let index = position - active.originalStart
         var result = Frame()
@@ -356,6 +430,84 @@ final class InterfaceSoundRouter {
 
     /// Estimate the original separately on each channel. A two-sample fit removes
     /// residuals from sub-sample alignment while leaving unrelated audio in the mix.
+    private func refreshPhase(at position: Int) {
+        let window = max(96, rules.lookAhead / 7)
+        for offset in matches.indices {
+            let slot = (nextPhaseSlot + offset) % matches.count
+            let match = matches[slot]
+            let age = position - match.originalStart
+            let end = rules.rules[match.rule].original.count
+            guard match.cutoff == nil, age >= 2 * window, age < end else { continue }
+            let start = age - window
+            for index in 0 ..< window {
+                let timeline = match.originalStart + start + index
+                var input = history[timeline % history.count]
+                for other in matches.indices where other != slot {
+                    removeOriginal(matches[other], at: timeline, from: &input)
+                }
+                fitInput[index] = input
+            }
+            if let fit = bestPhase(for: match, start: start, count: window, initial: false) {
+                // This fit includes the source level. Re-estimate the tail
+                // scale on its own next pass rather than applying it twice.
+                matches[slot].phaseTransition = PhaseTransition(phase: match.phase, gain: match.tail, start: position)
+                matches[slot].phase = fit
+                matches[slot].tail = nil
+            }
+            nextPhaseSlot = (slot + 1) % matches.count
+            return
+        }
+    }
+
+    private func bestPhase(for match: Match, start: Int, count: Int, initial: Bool) -> PhaseFit? {
+        var totalEnergy: Double = 0
+        var baselineError: Double = 0
+        for index in 0 ..< count {
+            let seen = fitInput[index]
+            var predicted = Frame()
+            removeOriginal(match, at: match.originalStart + start + index, from: &predicted)
+            let errorLeft = Double(seen.left + predicted.left)
+            let errorRight = Double(seen.right + predicted.right)
+            totalEnergy += Double(seen.left) * Double(seen.left) + Double(seen.right) * Double(seen.right)
+            baselineError += errorLeft * errorLeft + errorRight * errorRight
+        }
+        guard totalEnergy > 0.00002, baselineError > totalEnergy * 0.00001 else { return nil }
+
+        let baseLeft = match.left.gain
+        let baseRight = match.right.gain
+        let baselinePhase = baseLeft > 0.001 ? Float(match.left.offset) * match.left.neighbor / baseLeft : 0
+        let center = match.phase?.steps ?? Int((baselinePhase * Float(Self.phaseCount)).rounded())
+        let radius = initial ? 6 : 3
+        var bestError = min(baselineError * 0.93, totalEnergy * (initial ? 0.045 : 0.025))
+        var best: PhaseFit?
+        for steps in (center - radius) ... (center + radius) where abs(steps) <= 2 * Self.phaseCount {
+            let geometry = PhaseFit(steps: steps, gain: Frame())
+            let samples = phases[match.rule][geometry.phase]
+            var left = TailProjection()
+            var right = TailProjection()
+            for index in 0 ..< count {
+                let original = start + index + geometry.offset
+                let sample = samples.indices.contains(original) ? samples[original] : Frame()
+                let observed = fitInput[index]
+                left.add(original: sample.left, captured: observed.left)
+                right.add(original: sample.right, captured: observed.right)
+            }
+            guard left.originalEnergy > 0.00000001, right.originalEnergy > 0.00000001 else { continue }
+            let gainL = left.dot / left.originalEnergy
+            let gainR = right.dot / right.originalEnergy
+            let minScale = initial ? 0.55 : 0.70
+            let maxScale = initial ? 1.65 : 1.45
+            guard (Double(baseLeft) * minScale ... Double(baseLeft) * maxScale).contains(gainL),
+                  (Double(baseRight) * minScale ... Double(baseRight) * maxScale).contains(gainR) else { continue }
+            let error = totalEnergy - gainL * left.dot - gainR * right.dot
+            if error < bestError {
+                bestError = error
+                best = PhaseFit(steps: steps, gain: Frame(left: Float(gainL), right: Float(gainR)))
+            }
+        }
+        return best
+    }
+
     private func fittedMatch(_ candidate: Candidate, at position: Int, useResidual: Bool) -> Match {
         let rule = rules.rules[candidate.rule]
         var leftPrevious = FitSums()
@@ -377,13 +529,18 @@ final class InterfaceSoundRouter {
         let ln = leftNext.fit(offset: 1)
         let rp = rightPrevious.fit(offset: -1)
         let rn = rightNext.fit(offset: 1)
-        return Match(
+        var match = Match(
             rule: candidate.rule,
             originalStart: candidate.start,
             replacementStart: max(position, candidate.start),
             left: lp.explained > ln.explained ? lp.fit : ln.fit,
             right: rp.explained > rn.explained ? rp.fit : rn.fit
         )
+        for index in 0 ..< rule.fingerprint.count {
+            fitInput[index] = sample(at: candidate.start + rule.fingerprintStart + index, useResidual: useResidual)
+        }
+        match.phase = bestPhase(for: match, start: rule.fingerprintStart, count: rule.fingerprint.count, initial: true)
+        return match
     }
 
     private func sample(at position: Int, useResidual: Bool) -> Frame {

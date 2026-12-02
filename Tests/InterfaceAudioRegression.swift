@@ -34,6 +34,7 @@ struct InterfaceAudioRegression {
                 let count = router.status.replacements.load(ordering: .relaxed)
                 print(Int(rate), interrupted ? "interrupted" : "overlapping", count, "of 8")
                 precondition(count == 8)
+                if !interrupted { testClockDrift(input, rules: rules, sampleRate: rate) }
             }
 
             let cutoff = Int(rate * 0.230)
@@ -61,6 +62,32 @@ struct InterfaceAudioRegression {
             testScreenshotLookalike(rules: rules, sampleRate: rate)
             testRecognizedOnset(rules: rules, sampleRate: rate)
             testPipeline(rules: rules, sampleRate: rate)
+        }
+    }
+
+    private static func testClockDrift(_ input: [Frame], rules: InterfaceSoundRules, sampleRate: Double) {
+        func sinc(_ value: Double) -> Double {
+            abs(value) < 1e-8 ? 1 : sin(.pi * value) / (.pi * value)
+        }
+        for ppm in [-70.0, -40.0, -20.0, 20.0, 40.0, 70.0] {
+            let router = InterfaceSoundRouter(rules: rules)
+            for frame in input.indices {
+                let sourcePosition = Double(frame) * (1 - ppm / 1_000_000)
+                let center = Int(sourcePosition)
+                var sample = Frame()
+                for offset in -6 ... 6 {
+                    let source = center + offset
+                    guard input.indices.contains(source) else { continue }
+                    let phase = sourcePosition - Double(source)
+                    let weight = Float(sinc(phase) * sinc(phase / 7))
+                    sample.left += input[source].left * weight
+                    sample.right += input[source].right * weight
+                }
+                _ = router.process(sample)
+            }
+            let matches = router.status.replacements.load(ordering: .relaxed)
+            print(Int(sampleRate), Int(ppm), "ppm drift", matches, "of 8")
+            precondition(matches == 8)
         }
     }
 
