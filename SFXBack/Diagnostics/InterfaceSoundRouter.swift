@@ -272,8 +272,9 @@ final class InterfaceSoundRouter {
             let samples = rules.rules[active.rule].replacement
             let frame = position - active.replacementStart
             guard samples.indices.contains(frame) else { continue }
-            let fade = active.cutoff.map { cutoff in
-                max(0, 1 - Float(position - cutoff) / Float(Self.interruptionWindow))
+            let fade: Float = active.cutoff.map { cutoff in
+                let elapsed = max(0, position - cutoff)
+                return max(0, 1 - Float(elapsed) / Float(Self.interruptionWindow))
             } ?? 1
             result.left += fade * active.left.gain * samples[frame].left
             result.right += fade * active.right.gain * samples[frame].right
