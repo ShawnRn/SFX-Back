@@ -5,11 +5,13 @@ import SwiftUI
 struct SFXBackApp: App {
     @State private var alertReplacement = AlertReplacement()
     @State private var diagnostics = DiagnosticsModel()
+    @AppStorage("soundPackPath") private var soundPackPath = ""
     @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
         Window("SFX Back", id: "diagnostics") {
             Form {
+                InterfaceReplacementSection(model: diagnostics, packPath: soundPackPath)
                 SoundPreviewSection(alertReplacement: alertReplacement)
                 DiagnosticsSection(model: diagnostics)
             }
@@ -19,10 +21,12 @@ struct SFXBackApp: App {
                 alertReplacement.refresh()
             }
             .onDisappear {
-                diagnostics.stop()
+                if !diagnostics.isReplacing {
+                    diagnostics.stop()
+                }
             }
         }
-        .defaultSize(width: 560, height: 440)
+        .defaultSize(width: 560, height: 520)
 
         MenuBarExtra("SFX Back", systemImage: diagnostics.isMonitoring ? "waveform.circle.fill" : "waveform") {
             Button("打开音效工具") {
@@ -35,9 +39,14 @@ struct SFXBackApp: App {
                 }
             }
             if diagnostics.isMonitoring {
-                Button("停止监听") {
+                Button(diagnostics.isReplacing ? "停用界面音效替换" : "停止监听") {
                     diagnostics.stop()
                 }
+            } else if !soundPackPath.isEmpty {
+                Button("启用经典界面音效") {
+                    diagnostics.startReplacement(pack: URL(filePath: soundPackPath, directoryHint: .isDirectory))
+                }
+                .disabled(diagnostics.isBusy)
             }
             Divider()
             Button("退出 SFX Back") {

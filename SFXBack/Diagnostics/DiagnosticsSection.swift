@@ -19,7 +19,7 @@ struct DiagnosticsSection: View {
                 }
                 .disabled(model.isBusy)
 
-                if model.isMonitoring {
+                if model.isMonitoring && !model.isReplacing {
                     Button(model.isStarting ? "取消启动" : "停止监听") {
                         model.stop()
                     }
@@ -31,15 +31,11 @@ struct DiagnosticsSection: View {
                 }
             }
 
-            if model.isStarting {
+            if model.isStarting && !model.isReplacing {
                 Text("正在启动监听。").foregroundStyle(.secondary)
             }
-            if let statistics = model.statistics {
+            if let statistics = model.statistics, !model.isReplacing {
                 TapReadings(statistics: statistics)
-            }
-            if let errorMessage = model.errorMessage {
-                Text(errorMessage)
-                    .foregroundStyle(.secondary)
             }
         } header: {
             Text("系统音频诊断")
@@ -47,7 +43,7 @@ struct DiagnosticsSection: View {
             Text("开始监听时，macOS 可能请求系统音频录制权限。诊断仅显示电平和计数，系统音频照常播放。")
         }
         .task {
-            if !model.isMonitoring {
+            if !model.isBusy {
                 model.refresh()
             }
         }

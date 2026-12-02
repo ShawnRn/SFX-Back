@@ -5,6 +5,6 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSAudioCaptureUsageDescription</key>
-	<string>SFX Back 需要观察所选进程的音频电平，以验证系统音效的来源。</string>
+	<string>SFX Back 需要读取所选系统音效进程的音频，才能辨认并替换界面音效。诊断模式仅计算音频电平。</string>
 </dict>
 </plist>

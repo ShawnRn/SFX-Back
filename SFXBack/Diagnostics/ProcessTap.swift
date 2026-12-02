@@ -6,14 +6,17 @@ final class ProcessTap {
     let meter = PeakMeter()
     private(set) var format = AudioStreamBasicDescription()
 
+    private(set) var replacement: InterfaceSoundRouter.Status?
+    private(set) var outputDevice: AudioObjectID?
+
     private var tapID = AudioObjectID(kAudioObjectUnknown)
     private var deviceID = AudioObjectID(kAudioObjectUnknown)
     private var ioProc: AudioDeviceIOProcID?
     private var started = false
 
-    init(process: AudioProcess) throws {
+    init(process: AudioProcess, replacementPack: URL?) throws {
         do {
-            try start(process: process)
+            try start(process: process, replacementPack: replacementPack)
         } catch {
             stop()
             throw error
@@ -24,17 +27,19 @@ final class ProcessTap {
         stop()
     }
 
-    private func start(process: AudioProcess) throws {
+    private func start(process: AudioProcess, replacementPack: URL?) throws {
         guard try AudioProcess.processID(for: process.id) == process.pid else {
             throw CocoaError(.featureUnsupported, userInfo: [
                 NSLocalizedDescriptionKey: "进程已变化，请刷新列表后重试。"
             ])
         }
 
+        let output = try replacementPack.map { _ in try SystemSoundOutput() }
+        outputDevice = output?.id
         let description = CATapDescription(stereoMixdownOfProcesses: [process.id])
-        description.name = "SFX Back Diagnostics"
+        description.name = output == nil ? "SFX Back Diagnostics" : "SFX Back Interface Sounds"
         description.isPrivate = true
-        description.muteBehavior = .unmuted
+        description.muteBehavior = output == nil ? .unmuted : .mutedWhenTapped
         try checkAudioStatus(AudioHardwareCreateProcessTap(description, &tapID), operation: "创建进程 tap")
 
         var address = property(kAudioTapPropertyFormat)
@@ -43,35 +48,47 @@ final class ProcessTap {
             AudioObjectGetPropertyData(tapID, &address, 0, nil, &size, &format),
             operation: "读取 tap 音频格式"
         )
-        guard format.mFormatID == kAudioFormatLinearPCM,
-              format.mFormatFlags & kAudioFormatFlagIsFloat != 0,
-              format.mFormatFlags & kAudioFormatFlagIsPacked != 0,
-              format.mFormatFlags & kAudioFormatFlagIsBigEndian == kAudioFormatFlagsNativeEndian,
-              format.mBitsPerChannel == 32 else {
+        guard SystemSoundOutput.isFloatPCM(format) else {
             throw CocoaError(.featureUnsupported, userInfo: [
                 NSLocalizedDescriptionKey: "此原型支持读取本机字节序的 32 位浮点 PCM。"
             ])
         }
+        let router = try replacementPack.map { pack in
+            guard format.mChannelsPerFrame == 2, (8_000 ... 192_000).contains(format.mSampleRate) else {
+                throw CocoaError(.featureUnsupported)
+            }
+            return InterfaceSoundRouter(rules: try InterfaceSoundRules(pack: pack, sampleRate: format.mSampleRate))
+        }
+        replacement = router?.status
 
-        let configuration: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "SFX Back Diagnostics",
+        var configuration: [String: Any] = [
+            kAudioAggregateDeviceNameKey: description.name,
             kAudioAggregateDeviceUIDKey: UUID().uuidString,
             kAudioAggregateDeviceIsPrivateKey: true,
-            kAudioAggregateDeviceTapAutoStartKey: true,
             kAudioAggregateDeviceTapListKey: [[
                 kAudioSubTapUIDKey: description.uuid.uuidString,
-                kAudioSubTapDriftCompensationKey: true
+                kAudioSubTapDriftCompensationKey: output == nil
             ]]
         ]
+        if let output {
+            configuration[kAudioAggregateDeviceMainSubDeviceKey] = output.uid
+            configuration[kAudioAggregateDeviceSubDeviceListKey] = [[kAudioSubDeviceUIDKey: output.uid]]
+        } else {
+            configuration[kAudioAggregateDeviceTapAutoStartKey] = true
+        }
         try checkAudioStatus(
             AudioHardwareCreateAggregateDevice(configuration as CFDictionary, &deviceID),
             operation: "创建私有聚合设备"
         )
 
+        if output != nil {
+            try SystemSoundOutput.validateAggregate(deviceID, rate: format.mSampleRate)
+        }
         let meter = self.meter
         try checkAudioStatus(
-            AudioDeviceCreateIOProcIDWithBlock(&ioProc, deviceID, nil) { _, input, _, _, _ in
+            AudioDeviceCreateIOProcIDWithBlock(&ioProc, deviceID, nil) { _, input, _, output, _ in
                 meter.measure(input)
+                router?.render(input: input, output: output)
             },
             operation: "注册音频回调"
         )
@@ -109,6 +126,8 @@ struct TapStatistics: Sendable {
     let meter: PeakMeter
     let sampleRate: Double
     let channelCount: UInt32
+    let replacement: InterfaceSoundRouter.Status?
+    let outputDevice: AudioObjectID?
 }
 
 actor ProcessTapWorker {
@@ -118,13 +137,14 @@ actor ProcessTapWorker {
 
     private var tap: ProcessTap?
 
-    func start(process: AudioProcess) throws -> TapStatistics {
-        let tap = try ProcessTap(process: process)
+    func start(process: AudioProcess, replacementPack: URL?) throws -> TapStatistics {
+        let tap = try ProcessTap(process: process, replacementPack: replacementPack)
         self.tap = tap
         return TapStatistics(
             meter: tap.meter,
             sampleRate: tap.format.mSampleRate,
-            channelCount: tap.format.mChannelsPerFrame
+            channelCount: tap.format.mChannelsPerFrame,
+            replacement: tap.replacement, outputDevice: tap.outputDevice
         )
     }
 

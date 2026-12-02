@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import OSLog
 
 @MainActor
 @Observable
@@ -8,8 +9,11 @@ final class DiagnosticsModel {
         case idle, starting, canceling, monitoring(TapStatistics), stopping
     }
 
+    private let logger = Logger(subsystem: "com.shawnrain.sfxback", category: "InterfaceSounds")
     private let worker = ProcessTapWorker()
     private var state = State.idle
+    @ObservationIgnored private var supervision: Task<Void, Never>?
+    private(set) var isReplacing = false
     private(set) var processes: [AudioProcess] = []
     private(set) var errorMessage: String?
     var selectedProcessID: AudioProcess.ID?
@@ -50,23 +54,76 @@ final class DiagnosticsModel {
     }
 
     func start() {
-        guard !isBusy, let process = processes.first(where: { $0.id == selectedProcessID }) else { return }
+        guard let process = processes.first(where: { $0.id == selectedProcessID }) else { return }
+        start(process: process, replacementPack: nil)
+    }
+
+    func startReplacement(pack: URL) {
+        guard !isBusy else { return }
+        refresh()
+        guard let process = processes.first(where: { $0.name == "systemsoundserverd" }) else {
+            errorMessage = "系统音效进程尚未出现。请先触发一次系统提示音。"
+            return
+        }
+        selectedProcessID = process.id
+        start(process: process, replacementPack: pack)
+    }
+
+    private func start(process: AudioProcess, replacementPack: URL?) {
+        guard !isBusy else { return }
+        isReplacing = replacementPack != nil
         state = .starting
         errorMessage = nil
         Task {
             do {
-                let statistics = try await worker.start(process: process)
+                let statistics = try await worker.start(process: process, replacementPack: replacementPack)
                 if case .canceling = state {
                     await worker.stop()
                     state = .idle
+                    isReplacing = false
                 } else {
                     state = .monitoring(statistics)
+                    if let status = statistics.replacement, let output = statistics.outputDevice {
+                        watchReplacement(status: status, output: output, rate: statistics.sampleRate, process: process)
+                    }
                 }
             } catch {
                 if case .starting = state {
                     errorMessage = error.localizedDescription
                 }
                 state = .idle
+                isReplacing = false
+            }
+        }
+    }
+
+    private func watchReplacement(status: InterfaceSoundRouter.Status, output: AudioProcess.ID, rate: Double, process: AudioProcess) {
+        supervision = Task {
+            var lastFrames: UInt64 = 0
+            var idleTicks = 0
+            var loggedCount: UInt64 = 0
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+                let frames = status.renderedFrames.load(ordering: .relaxed)
+                idleTicks = frames == lastFrames ? idleTicks + 1 : 0
+                lastFrames = frames
+                let count = status.replacements.load(ordering: .relaxed)
+                if count != loggedCount {
+                    let last = status.lastRule.load(ordering: .relaxed)
+                    if status.ruleNames.indices.contains(last) {
+                        logger.info("Replaced \(status.ruleNames[last], privacy: .public) (session count \(count))")
+                    }
+                    loggedCount = count
+                }
+                if status.incompatibleBuffers.load(ordering: .relaxed)
+                    || (try? SystemSoundOutput.currentID()) != output
+                    || (try? SystemSoundOutput.sampleRate(of: output)).map({ abs($0 - rate) < 0.5 }) != true
+                    || (try? AudioProcess.processID(for: process.id)) != process.pid
+                    || idleTicks >= 6 {
+                    errorMessage = "系统音效线路已变化或回放中断，已恢复系统原声。"
+                    stop()
+                    return
+                }
             }
         }
     }
@@ -76,10 +133,13 @@ final class DiagnosticsModel {
         case .starting:
             state = .canceling
         case .monitoring:
+            supervision?.cancel()
+            supervision = nil
             state = .stopping
             Task {
                 await worker.stop()
                 state = .idle
+                isReplacing = false
             }
         case .idle, .canceling, .stopping:
             break

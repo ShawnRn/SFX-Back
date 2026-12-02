@@ -13,6 +13,10 @@
 		BA9183DAAE5E416585364402 /* SoundPack.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCF5A6A975CD43ADA551331A /* SoundPack.swift */; };
 		7D3F26C559CF4FE1A410880A /* AlertReplacement.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D3F26C559CF4FE1A410880B /* AlertReplacement.swift */; };
 		70BCB16159C53E2CDC5D9927 /* SoundPreviewSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0DC0CE3E244E305B35573A /* SoundPreviewSection.swift */; };
+		D84A6447AF8E441599F11403 /* InterfaceReplacementSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = D84A6447AF8E441599F11503 /* InterfaceReplacementSection.swift */; };
+		D84A6447AF8E441599F11402 /* SystemSoundOutput.swift in Sources */ = {isa = PBXBuildFile; fileRef = D84A6447AF8E441599F11502 /* SystemSoundOutput.swift */; };
+		D84A6447AF8E441599F11401 /* InterfaceSoundRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = D84A6447AF8E441599F11501 /* InterfaceSoundRouter.swift */; };
+		D84A6447AF8E441599F11400 /* InterfaceSoundRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = D84A6447AF8E441599F11500 /* InterfaceSoundRules.swift */; };
 		8E1AD7E1B8ACE10094E2C98B /* DiagnosticsSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D39534925977300DFBBCEB5 /* DiagnosticsSection.swift */; };
 		B20820B5C63D4BBF132E817F /* ProcessTap.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A4C12BE782A4727F500FBF4 /* ProcessTap.swift */; };
 		CD8F9FCACCF5F6C959B54875 /* CoreAudioStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF816A0093E9D053FC69087B /* CoreAudioStatus.swift */; };
@@ -23,6 +27,10 @@
 		379F287368824AC6C53F633A /* PeakMeter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeakMeter.swift; sourceTree = "<group>"; };
 		4A4C12BE782A4727F500FBF4 /* ProcessTap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProcessTap.swift; sourceTree = "<group>"; };
 		7251AB4E4FA009B3471C4FF4 /* SFXBack.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SFXBack.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		D84A6447AF8E441599F11503 /* InterfaceReplacementSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InterfaceReplacementSection.swift; sourceTree = "<group>"; };
+		D84A6447AF8E441599F11502 /* SystemSoundOutput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemSoundOutput.swift; sourceTree = "<group>"; };
+		D84A6447AF8E441599F11501 /* InterfaceSoundRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InterfaceSoundRouter.swift; sourceTree = "<group>"; };
+		D84A6447AF8E441599F11500 /* InterfaceSoundRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InterfaceSoundRules.swift; sourceTree = "<group>"; };
 		8D39534925977300DFBBCEB5 /* DiagnosticsSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticsSection.swift; sourceTree = "<group>"; };
 		9D7BDDF659A1F233BCE98AED /* AudioProcess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioProcess.swift; sourceTree = "<group>"; };
 		DCF5A6A975CD43ADA551331A /* SoundPack.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoundPack.swift; sourceTree = "<group>"; };
@@ -52,6 +60,10 @@
 				9D7BDDF659A1F233BCE98AED /* AudioProcess.swift */,
 				DF816A0093E9D053FC69087B /* CoreAudioStatus.swift */,
 				CD28F69146F94844EB6DFFBD /* DiagnosticsModel.swift */,
+				D84A6447AF8E441599F11503 /* InterfaceReplacementSection.swift */,
+				D84A6447AF8E441599F11502 /* SystemSoundOutput.swift */,
+				D84A6447AF8E441599F11501 /* InterfaceSoundRouter.swift */,
+				D84A6447AF8E441599F11500 /* InterfaceSoundRules.swift */,
 				8D39534925977300DFBBCEB5 /* DiagnosticsSection.swift */,
 				379F287368824AC6C53F633A /* PeakMeter.swift */,
 				4A4C12BE782A4727F500FBF4 /* ProcessTap.swift */,
@@ -146,6 +158,10 @@
 				60BE6EB169DD61E5AC1CE8EA /* AudioProcess.swift in Sources */,
 				CD8F9FCACCF5F6C959B54875 /* CoreAudioStatus.swift in Sources */,
 				2D1AE2B5FBFAF0103449C3B9 /* DiagnosticsModel.swift in Sources */,
+				D84A6447AF8E441599F11403 /* InterfaceReplacementSection.swift in Sources */,
+				D84A6447AF8E441599F11402 /* SystemSoundOutput.swift in Sources */,
+				D84A6447AF8E441599F11401 /* InterfaceSoundRouter.swift in Sources */,
+				D84A6447AF8E441599F11400 /* InterfaceSoundRules.swift in Sources */,
 				8E1AD7E1B8ACE10094E2C98B /* DiagnosticsSection.swift in Sources */,
 				4EEA4DCFAA07E0CC0CB4D44B /* PeakMeter.swift in Sources */,
 				B20820B5C63D4BBF132E817F /* ProcessTap.swift in Sources */,
