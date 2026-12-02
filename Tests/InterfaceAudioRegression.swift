@@ -38,7 +38,10 @@ struct InterfaceAudioRegression {
                 if !interrupted { testClockDrift(input, rules: rules, sampleRate: rate) }
             }
 
-            testFinderInterruption(rules: rules, sample: mount, sampleRate: rate)
+            for interval in [45, 50, 55] {
+                testFinderBurst(rules: rules, sample: mount, sampleRate: rate, interval: interval, interrupted: true)
+                testFinderBurst(rules: rules, sample: mount, sampleRate: rate, interval: interval, interrupted: false)
+            }
             let cutoff = Int(rate * 0.230)
             let router = InterfaceSoundRouter(rules: rules)
             var maxTail: Float = 0
@@ -233,23 +236,24 @@ struct InterfaceAudioRegression {
         }
     }
 
-    private static func testFinderInterruption(
-        rules: InterfaceSoundRules, sample: InterfaceSoundRules.Rule, sampleRate: Double
+    private static func testFinderBurst(
+        rules: InterfaceSoundRules, sample: InterfaceSoundRules.Rule, sampleRate: Double, interval: Int, interrupted: Bool
     ) {
-        let offsets = [95, 145, 205, 262, 315, 365, 428, 476, 535, 588, 650, 700]
-        let starts = offsets.map { Int(Double($0) * sampleRate / 1000) }
+        let prefix = Int(sampleRate * 0.095)
+        let jitter = [0, -5, 0, 3, 1, -4, 4, -3, 0, -2, 5, 0]
+        let starts = jitter.enumerated().map { event, delay in
+            prefix + Int(Double(event * interval + delay) * sampleRate / 1000)
+        }
         let fadeFrames = 96
-        let timelineLength = starts[starts.count - 1] + max(sample.original.count, sample.replacement.count)
+        let timelineLength = starts[starts.count - 1] + max(sample.original.count, sample.replacement.count) + fadeFrames
         var input = Array(repeating: Frame(), count: timelineLength + rules.lookAhead)
         var expected = Array(repeating: Frame(), count: timelineLength)
         for (event, start) in starts.enumerated() {
-            let next = event + 1 < starts.count ? starts[event + 1] : timelineLength
+            let next = interrupted && event + 1 < starts.count ? starts[event + 1] : timelineLength
             let level: Float = event.isMultiple(of: 2) ? 0.72 : 0.66
             for offset in 0 ..< min(next - start, sample.original.count) {
-                input[start + offset] = Frame(
-                    left: sample.original[offset].left * level,
-                    right: sample.original[offset].right * level
-                )
+                input[start + offset].left += sample.original[offset].left * level
+                input[start + offset].right += sample.original[offset].right * level
             }
             for offset in 0 ..< min(next - start + fadeFrames, sample.replacement.count) {
                 let index = start + offset
@@ -263,11 +267,19 @@ struct InterfaceAudioRegression {
         let router = InterfaceSoundRouter(rules: rules)
         let rendered = input.map(router.process).dropFirst(rules.lookAhead)
         precondition(router.status.replacements.load(ordering: .relaxed) == starts.count)
-        let peakError = zip(rendered, expected).reduce(Float(0)) { peak, pair in
-            max(peak, abs(pair.0.left - pair.1.left), abs(pair.0.right - pair.1.right))
+        var squaredError: Double = 0
+        var inputEnergy: Double = 0
+        for (index, frames) in zip(rendered, expected).enumerated() {
+            let left = Double(frames.0.left) - Double(frames.1.left)
+            let right = Double(frames.0.right) - Double(frames.1.right)
+            squaredError += left * left + right * right
+            inputEnergy += Double(input[index].left) * Double(input[index].left)
+                + Double(input[index].right) * Double(input[index].right)
         }
-        precondition(peakError < 0.00001, "The replacement changed before the next Finder sound began.")
-        print(Int(sampleRate), "interrupted Finder output matched expected peak error", peakError)
+        let relativeError = sqrt(squaredError / inputEnergy)
+        precondition(relativeError < (interrupted ? 0.00001 : 0.008))
+        print(Int(sampleRate), interval, "ms", interrupted ? "interrupted Finder" : "overlapping Finder",
+              "relative waveform error", relativeError)
     }
 
     private static func testScreenshotTail(rules: InterfaceSoundRules, sampleRate: Double) {

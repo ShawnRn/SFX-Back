@@ -63,10 +63,12 @@ struct InterfaceSoundRules: Sendable {
     let rules: [Rule]
     let radius: Int
     let lookAhead: Int
+    let minimumConfirmationFrames: Int
 
     init(pack: URL, sampleRate: Double) throws {
         radius = Int(sampleRate * 0.027)
         lookAhead = Int(sampleRate * 0.060)
+        minimumConfirmationFrames = lookAhead * 3 / 5
         let fingerprintLength = Int(sampleRate * 0.022)
         let latestProbe = Int(sampleRate * 0.025)
         let sources = try Self.sourceFiles(in: pack)
@@ -77,6 +79,7 @@ struct InterfaceSoundRules: Sendable {
         var loaded: [Rule] = []
 
         for entry in sources {
+            let isFinderOperationCue = entry.reference == finderCue
             let decoded = try Self.frames(at: entry.reference, sampleRate: sampleRate)
             // Some system files have a long, near-silent lead-in. Keep that
             // prefix on the original path, and align the replacement to sound.
@@ -99,7 +102,10 @@ struct InterfaceSoundRules: Sendable {
             var energy = onset.prefix(fingerprintLength).reduce(Float(0)) { $0 + $1 * $1 }
             var strongest = energy
             // Prefer a clearly audible window, including effects with a long fade-in.
-            for index in 1 ... latestProbe {
+            // Finder can interrupt this cue with the next operation. Keep the
+            // entire fingerprint within its shorter confirmation window.
+            let lastStart = isFinderOperationCue ? minimumConfirmationFrames - fingerprintLength : latestProbe
+            for index in 1 ... lastStart {
                 let entering = onset[index + fingerprintLength - 1]
                 let leaving = onset[index - 1]
                 energy += entering * entering - leaving * leaving
@@ -130,7 +136,7 @@ struct InterfaceSoundRules: Sendable {
             loaded.append(Rule(
                 name: entry.name, original: original, replacement: replacement,
                 fingerprint: probe.map { $0 / norm }, fingerprintStart: start,
-                isFinderOperationCue: entry.reference == finderCue
+                isFinderOperationCue: isFinderOperationCue
             ))
         }
         rules = loaded

@@ -569,8 +569,10 @@ final class InterfaceSoundRouter {
         guard let candidate = identify(at: searchAt, radius: radius, useResidual: useResidual) else { return nil }
         let candidateRule = rules.rules[candidate.rule]
         let available = cursor - candidate.start
-        let sampleCount = min(candidateRule.original.count, available, rules.lookAhead * 5 / 6)
-        guard sampleCount >= rules.lookAhead * 3 / 5 else { return nil }
+        let confirmationLength = candidateRule.isFinderOperationCue
+            ? rules.minimumConfirmationFrames : rules.lookAhead * 5 / 6
+        let sampleCount = min(candidateRule.original.count, available, confirmationLength)
+        guard sampleCount >= rules.minimumConfirmationFrames else { return nil }
 
         let match = fittedMatch(candidate, at: position, useResidual: useResidual)
         if !useResidual, rawStillMatchesAnExistingVoice(at: candidate.start, count: sampleCount) {
