@@ -65,6 +65,7 @@ struct InterfaceAudioRegression {
             try testSiriSamples(rules: rules, sampleRate: rate)
             testPipeline(rules: rules, sampleRate: rate)
             testPartialDeadlineFallback(rules: rules, sampleRate: rate)
+            testFallbackDrain(rules: rules, sampleRate: rate)
             testMultichannelOutput(rules: rules, sampleRate: rate, stallWorker: false)
             testMultichannelOutput(rules: rules, sampleRate: rate, stallWorker: true)
         }
@@ -438,6 +439,52 @@ struct InterfaceAudioRegression {
         }
         precondition(observedProcessedAudio && observedRawFallback)
         print(Int(sampleRate), "partial deadline kept processed frames and ramped to time-aligned original audio")
+    }
+
+    private static func testFallbackDrain(rules: InterfaceSoundRules, sampleRate: Double) {
+        guard let mount = rules.rules.first(where: { $0.name == "卷挂载" }) else {
+            fatalError("The handoff regression requires the Finder system sample.")
+        }
+        let blockSize = 512
+        let quietStart = Int(sampleRate * 0.095)
+        let cutoff = Int(sampleRate * 0.24)
+        let source = Array(repeating: Frame(), count: quietStart) + mount.original.prefix(cutoff - quietStart)
+        let lastAudible = source.lastIndex { $0.peak > 0.00012 }!
+        let freezeAtBlock = Int(sampleRate * 0.25) / blockSize
+        let pipeline = InterfaceAudioPipeline(
+            router: InterfaceSoundRouter(rules: rules), sampleRate: sampleRate,
+            bufferFrames: blockSize, outputMap: .stereo
+        )
+        var input = Array(repeating: Float(0), count: 2 * blockSize)
+        var output = input
+        render(pipeline, input: &input, output: &output, channels: 2)
+        pipeline.activate()
+
+        var heldWhileDraining = false
+        for block in 0 ..< freezeAtBlock + 20 {
+            for offset in 0 ..< blockSize {
+                let index = block * blockSize + offset
+                let frame = index < source.count ? source[index] : Frame()
+                input[2 * offset] = frame.left
+                input[2 * offset + 1] = frame.right
+            }
+            render(pipeline, input: &input, output: &output, channels: 2)
+            if block < freezeAtBlock { pipeline.processAvailable() }
+            if pipeline.status.missedPlaybackDeadline.load(ordering: .acquiring),
+               block * blockSize - pipeline.latencyFrames <= lastAudible {
+                precondition(!pipeline.status.nativeHandoffReady.load(ordering: .acquiring))
+                heldWhileDraining = true
+            }
+        }
+        precondition(heldWhileDraining)
+        precondition(pipeline.status.nativeHandoffReady.load(ordering: .acquiring))
+
+        // A new alert can arrive after a quiet block but before the supervisor
+        // observes it. Revoke the handoff until that original reaches playback.
+        input = Array(repeating: 0.1, count: 2 * blockSize)
+        render(pipeline, input: &input, output: &output, channels: 2)
+        precondition(!pipeline.status.nativeHandoffReady.load(ordering: .acquiring))
+        print(Int(sampleRate), "handoff waited for buffered originals; new input revoked readiness")
     }
 
     private static func testMultichannelOutput(

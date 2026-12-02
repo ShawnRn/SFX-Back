@@ -163,8 +163,10 @@ final class DiagnosticsModel {
             var idleTicks = 0
             var loggedCount: UInt64 = 0
             var loggedDiscontinuities: UInt64 = 0
+            var releaseDeadline: ContinuousClock.Instant?
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+                do { try await Task.sleep(for: releaseDeadline == nil ? .milliseconds(300) : .milliseconds(40)) }
+                catch { return }
                 guard !Task.isCancelled else { return }
                 let frames = status.renderedFrames.load(ordering: .relaxed)
                 idleTicks = frames == lastFrames ? idleTicks + 1 : 0
@@ -194,11 +196,21 @@ final class DiagnosticsModel {
                     return
                 }
                 if status.missedPlaybackDeadline.load(ordering: .acquiring) {
-                    let missing = status.framesMissingAtDeadline.load(ordering: .relaxed)
-                    logger.error("Interface DSP missed a playback deadline (\(missing) frames); routing original audio")
-                    errorMessage = "音效处理超过回放时间，已恢复系统原声。"
-                    stop()
-                    return
+                    let now = ContinuousClock.now
+                    if releaseDeadline == nil {
+                        let missing = status.framesMissingAtDeadline.load(ordering: .relaxed)
+                        logger.error("Interface DSP missed a playback deadline (\(missing) frames); routing original audio")
+                        releaseDeadline = now.advanced(by: .milliseconds(600))
+                        errorMessage = "处理超时，正在播放缓冲中的系统原声。"
+                    }
+                    if status.nativeHandoffReady.load(ordering: .acquiring)
+                        || status.incompatibleBuffers.load(ordering: .relaxed)
+                        || now >= (releaseDeadline ?? now) {
+                        errorMessage = "音效处理超过回放时间，已恢复系统原声。"
+                        stop()
+                        return
+                    }
+                    continue
                 }
                 if status.incompatibleBuffers.load(ordering: .relaxed) || idleTicks >= 6 {
                     errorMessage = "系统音效线路已变化或回放中断，已恢复系统原声。"

@@ -19,6 +19,7 @@ final class InterfaceSoundRouter {
         let renderedFrames = Atomic<UInt64>(0)
         let incompatibleBuffers = Atomic<Bool>(false)
         let missedPlaybackDeadline = Atomic<Bool>(false)
+        let nativeHandoffReady = Atomic<Bool>(false)
         let framesMissingAtDeadline = Atomic<Int>(0)
         let inputDiscontinuities = Atomic<UInt64>(0)
 

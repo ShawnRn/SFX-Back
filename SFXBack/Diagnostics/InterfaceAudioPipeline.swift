@@ -56,6 +56,7 @@ final class InterfaceAudioPipeline: @unchecked Sendable {
     private var timer: DispatchSourceTimer?
     private var fallback: Fallback?
     private var directFallback = false
+    private var lastAudibleInput = -1
     private var nextInputSampleTime: Double?
 
     let latencyFrames: Int
@@ -154,13 +155,20 @@ final class InterfaceAudioPipeline: @unchecked Sendable {
         let completed = processedEnd.load(ordering: .acquiring)
         if directFallback || end - min(completed, max(0, begin - latencyFrames)) >= Self.capacity {
             directFallback = true
-            status.missedPlaybackDeadline.store(true, ordering: .releasing)
             copyDirectly(source, to: destination)
+            // With no safe ring space remaining, this buffer already follows
+            // the native timeline. The supervisor can release the tap now.
+            status.nativeHandoffReady.store(true, ordering: .releasing)
+            status.missedPlaybackDeadline.store(true, ordering: .releasing)
             return
         }
 
         for index in 0 ..< source.count {
-            raw[slot(begin + index)] = source.read(index)
+            let frame = source.read(index)
+            raw[slot(begin + index)] = frame
+            if frame.peak > 0.00012 {
+                lastAudibleInput = begin + index
+            }
         }
         capturedEnd.store(end, ordering: .releasing)
 
@@ -205,6 +213,13 @@ final class InterfaceAudioPipeline: @unchecked Sendable {
             } else {
                 destination.write(processed[slot(position + lookAhead)], at: index)
             }
+        }
+        if let fallback {
+            // Wait for an entire quiet block after the crossover, with no
+            // audible originals waiting in the ring for a future callback.
+            let drained = firstOutput > lastAudibleInput
+                && firstOutput >= fallback.firstFrame + transitionFrames
+            status.nativeHandoffReady.store(drained, ordering: .releasing)
         }
         if missingFrames > 0 {
             status.framesMissingAtDeadline.store(missingFrames, ordering: .relaxed)

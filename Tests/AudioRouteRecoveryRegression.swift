@@ -8,6 +8,7 @@ struct AudioRouteRecoveryRegression {
     static func main() async throws {
         try await testReconnectAndStopOnOverload()
         try await testCancelWhileWaiting()
+        try await testDrainTimeout()
     }
 
     @MainActor
@@ -54,7 +55,12 @@ struct AudioRouteRecoveryRegression {
         precondition(pairRebind == processRebind + [.stop, .start(30, pack)])
 
         // A DSP fault on an unchanged route must release native audio and stop.
-        model.statistics?.replacement?.missedPlaybackDeadline.store(true, ordering: .relaxed)
+        guard let status = model.statistics?.replacement else { preconditionFailure("Missing status") }
+        status.missedPlaybackDeadline.store(true, ordering: .releasing)
+        try await eventually { model.isMonitoring && model.errorMessage?.contains("缓冲中") == true }
+        let draining = await worker.actions()
+        precondition(draining == pairRebind)
+        status.nativeHandoffReady.store(true, ordering: .releasing)
         try await eventually { !model.isBusy && model.errorMessage != nil }
         let stopped = await worker.actions()
         precondition(stopped == pairRebind + [.stop])
@@ -78,6 +84,28 @@ struct AudioRouteRecoveryRegression {
         precondition(stopped == [.start(10, pack), .stop])
         precondition(!model.isMonitoring)
         print("Cancel during recovery leaves the tap stopped.")
+    }
+
+    @MainActor
+    private static func testDrainTimeout() async throws {
+        let hardware = FakeHardware()
+        let worker = FakeTap([.init(pid: 10, device: 100, rate: 48_000)])
+        let model = DiagnosticsModel(worker: worker, hardware: hardware.probe)
+        model.startReplacement(pack: pack)
+        try await eventually { model.statistics?.outputDevice == 100 }
+        guard let status = model.statistics?.replacement else { preconditionFailure("Missing status") }
+        status.missedPlaybackDeadline.store(true, ordering: .releasing)
+        try await eventually { model.isMonitoring && model.errorMessage?.contains("缓冲中") == true }
+
+        // Keep reporting live callbacks but no quiet handoff.
+        try await eventually {
+            _ = status.renderedFrames.wrappingAdd(512, ordering: .relaxed)
+            return !model.isBusy
+        }
+        let actions = await worker.actions()
+        precondition(actions == [.start(10, pack), .stop])
+        precondition(!status.nativeHandoffReady.load(ordering: .acquiring))
+        print("A continuously occupied fallback releases the tap at the deadline.")
     }
 
     @MainActor
