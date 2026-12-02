@@ -151,6 +151,7 @@ final class InterfaceSoundRouter {
     let status: Status
     private var history: [Frame]
     private var probe: [Float]
+    private var probeNorms: [Float]
     private var dotProducts: [Float]
     private var cursor = 0
     // Keep callback storage bounded without dropping the fifth overlapping effect.
@@ -173,6 +174,7 @@ final class InterfaceSoundRouter {
         let length = rules.rules[0].fingerprint.count
         history = Array(repeating: Frame(), count: rules.lookAhead + 2 * rules.radius + length + 1)
         probe = Array(repeating: 0, count: length + 2 * rules.radius)
+        probeNorms = Array(repeating: 0, count: 2 * rules.radius + 1)
         dotProducts = Array(repeating: 0, count: 2 * rules.radius + 1)
         matches.reserveCapacity(Self.maximumMatches)
     }
@@ -618,7 +620,8 @@ final class InterfaceSoundRouter {
 
     private func identify(at position: Int, radius: Int, useResidual: Bool) -> Candidate? {
         let numberOfShifts = 2 * radius + 1
-        let probeLength = rules.rules[0].fingerprint.count + 2 * radius
+        let fingerprintLength = rules.rules[0].fingerprint.count
+        let probeLength = fingerprintLength + 2 * radius
         var previous = sample(at: position - radius - 1, useResidual: useResidual).mono
         var current = sample(at: position - radius, useResidual: useResidual).mono
         for index in 0 ..< probeLength {
@@ -630,23 +633,30 @@ final class InterfaceSoundRouter {
 
         var bestScore: Float = 0.94
         var best: Candidate?
-        for (index, rule) in rules.rules.enumerated() {
-            let length = vDSP_Length(rule.fingerprint.count)
-            probe.withUnsafeBufferPointer { samples in
+        probe.withUnsafeBufferPointer { buffer in
+            guard let samples = buffer.baseAddress else { return }
+            // Every rule uses the same window length and shares these input norms.
+            var firstEnergy: Float = 0
+            vDSP_svesq(samples, 1, &firstEnergy, vDSP_Length(fingerprintLength))
+            var energy = Double(firstEnergy)
+            probeNorms[0] = energy > 0.000001 ? Float(sqrt(energy)) : 0
+            for shift in 1 ..< numberOfShifts {
+                let leaving = Double(samples[shift - 1])
+                let entering = Double(samples[shift + fingerprintLength - 1])
+                energy += entering * entering - leaving * leaving
+                probeNorms[shift] = energy > 0.000001 ? Float(sqrt(energy)) : 0
+            }
+
+            for (index, rule) in rules.rules.enumerated() {
                 rule.fingerprint.withUnsafeBufferPointer { reference in
-                    guard let samples = samples.baseAddress, let reference = reference.baseAddress else { return }
-                    vDSP_conv(samples, 1, reference, 1, &dotProducts, 1, vDSP_Length(numberOfShifts), length)
-                    var firstEnergy: Float = 0
-                    vDSP_svesq(samples, 1, &firstEnergy, length)
-                    var energy = Double(firstEnergy)
+                    guard let reference = reference.baseAddress else { return }
+                    vDSP_conv(
+                        samples, 1, reference, 1, &dotProducts, 1,
+                        vDSP_Length(numberOfShifts), vDSP_Length(fingerprintLength)
+                    )
                     for shift in 0 ..< numberOfShifts {
-                        let dot = dotProducts[shift]
-                        if shift > 0 {
-                            let leaving = Double(samples[shift - 1])
-                            let entering = Double(samples[shift + Int(length) - 1])
-                            energy += entering * entering - leaving * leaving
-                        }
-                        let score = energy > 0.000001 ? dot / Float(sqrt(energy)) : 0
+                        let norm = probeNorms[shift]
+                        let score = norm > 0 ? dotProducts[shift] / norm : 0
                         if score > bestScore {
                             let start = position - radius + shift - rule.fingerprintStart
                             let isDuplicate = matches.contains { active in
