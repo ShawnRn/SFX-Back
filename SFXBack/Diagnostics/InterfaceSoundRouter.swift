@@ -204,6 +204,19 @@ final class InterfaceSoundRouter {
         }
     }
 
+    // Read by the same processing queue that calls process(_:).
+    var pendingReplacementEnd: Int {
+        matches.reduce(0) { max($0, replacementEnd(for: $1)) }
+    }
+
+    private func replacementEnd(for match: Match) -> Int {
+        let naturalEnd = match.replacementStart + rules.rules[match.rule].replacement.count
+        if let cutoff = match.cutoff {
+            return min(naturalEnd, cutoff + Self.interruptionWindow)
+        }
+        return naturalEnd
+    }
+
     func process(_ input: Frame) -> Frame {
         history[cursor % history.count] = input
         let position = cursor - rules.lookAhead
@@ -229,9 +242,7 @@ final class InterfaceSoundRouter {
             let active = matches[index]
             let rule = rules.rules[active.rule]
             let originalEnd = (active.cutoff ?? active.originalStart + rule.original.count) + rules.radius + 1
-            let replacementEnd = active.cutoff.map { $0 + Self.interruptionWindow }
-                ?? active.replacementStart + rule.replacement.count
-            if position >= max(originalEnd, replacementEnd) {
+            if position >= max(originalEnd, replacementEnd(for: active)) {
                 matches.remove(at: index)
             } else {
                 removeOriginal(active, at: position, from: &result)

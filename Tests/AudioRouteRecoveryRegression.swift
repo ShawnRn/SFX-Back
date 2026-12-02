@@ -9,6 +9,8 @@ struct AudioRouteRecoveryRegression {
         try await testReconnectAndStopOnOverload()
         try await testCancelWhileWaiting()
         try await testDrainTimeout()
+        try await testManualStopWaitsForHandoff()
+        try await testManualStopDoesNotReconnect()
     }
 
     @MainActor
@@ -106,6 +108,50 @@ struct AudioRouteRecoveryRegression {
         precondition(actions == [.start(10, pack), .stop])
         precondition(!status.nativeHandoffReady.load(ordering: .acquiring))
         print("A continuously occupied fallback releases the tap at the deadline.")
+    }
+
+    @MainActor
+    private static func testManualStopWaitsForHandoff() async throws {
+        for reachesQuiet in [true, false] {
+            let hardware = FakeHardware()
+            let worker = FakeTap([.init(pid: 10, device: 100, rate: 48_000)])
+            let model = DiagnosticsModel(worker: worker, hardware: hardware.probe)
+            model.startReplacement(pack: pack)
+            try await eventually { model.statistics?.outputDevice == 100 }
+            guard let status = model.statistics?.replacement else { preconditionFailure("Missing status") }
+            model.stop()
+            precondition(model.isStoppingReplacement && model.isMonitoring)
+            let draining = await worker.actions()
+            precondition(draining == [.start(10, pack)])
+
+            if reachesQuiet {
+                status.nativeHandoffReady.store(true, ordering: .releasing)
+            }
+            try await eventually {
+                _ = status.renderedFrames.wrappingAdd(512, ordering: .relaxed)
+                return !model.isBusy
+            }
+            let stopped = await worker.actions()
+            precondition(stopped == [.start(10, pack), .stop])
+            precondition(!model.isStoppingReplacement)
+        }
+        print("Manual stop waited for quiet playback and safely handled its deadline.")
+    }
+
+    @MainActor
+    private static func testManualStopDoesNotReconnect() async throws {
+        let hardware = FakeHardware()
+        let worker = FakeTap([.init(pid: 10, device: 100, rate: 48_000)])
+        let model = DiagnosticsModel(worker: worker, hardware: hardware.probe)
+        model.startReplacement(pack: pack)
+        try await eventually { model.statistics?.outputDevice == 100 }
+        model.stop()
+        precondition(model.isStoppingReplacement)
+        hardware.output = .init(id: 200, rate: 48_000)
+        try await eventually { !model.isBusy }
+        let stopped = await worker.actions()
+        precondition(stopped == [.start(10, pack), .stop])
+        print("The route changed while stopping without reopening another tap.")
     }
 
     @MainActor

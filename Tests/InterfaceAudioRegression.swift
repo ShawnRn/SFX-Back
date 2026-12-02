@@ -137,6 +137,17 @@ struct InterfaceAudioRegression {
                          "Played a different file for \(name)")
         }
 
+        let longReplacement = "User Samples/Classic Volume Mount.aif"
+        try fm.copyItem(
+            at: legacy.appending(path: "SystemSounds/system/Volume Mount.aif"),
+            to: pack.appending(path: longReplacement)
+        )
+        try write([["name": "长替代音", "referenceSample": reference, "replacement": longReplacement]])
+        let longRules = try InterfaceSoundRules(pack: pack, sampleRate: 48_000)
+        let shortSource = try InterfaceSoundRules.frames(at: pack.appending(path: reference), sampleRate: 48_000)
+        let longAudio = try InterfaceSoundRules.frames(at: pack.appending(path: longReplacement), sampleRate: 48_000)
+        testReplacementDrain(rules: longRules, source: shortSource, replacementLength: longAudio.count)
+
         try write(version: 2, [move])
         try requireRejection("版本")
         try write([move, move])
@@ -154,6 +165,45 @@ struct InterfaceAudioRegression {
         try write([["name": "复制的参考样本", "referenceSample": "User Samples/Duplicate.aif", "replacement": replacement]])
         try requireRejection("相同的参考波形")
         print("Manifest added two live rules, overrode the Finder cue and rejected ambiguous or invalid input.")
+    }
+
+    private static func testReplacementDrain(rules: InterfaceSoundRules, source: [Frame], replacementLength: Int) {
+        let rate = 48_000.0
+        let blockSize = 512
+        let lead = 4_800
+        let inputEnd = lead + source.count
+        precondition(replacementLength > source.count + blockSize)
+        let pipeline = InterfaceAudioPipeline(
+            router: InterfaceSoundRouter(rules: rules), sampleRate: rate, bufferFrames: blockSize, outputMap: .stereo
+        )
+        var input = Array(repeating: Float(0), count: 2 * blockSize)
+        var output = input
+        render(pipeline, input: &input, output: &output, channels: 2)
+        precondition(pipeline.isOutputReady)
+        pipeline.activate()
+
+        var sawReplacementPastInputEnd = false
+        let blocks = (lead + replacementLength + pipeline.latencyFrames + 4 * blockSize) / blockSize
+        for block in 0 ..< blocks {
+            for offset in 0 ..< blockSize {
+                let index = block * blockSize + offset - lead
+                let frame = source.indices.contains(index) ? source[index] : Frame()
+                input[2 * offset] = frame.left
+                input[2 * offset + 1] = frame.right
+            }
+            render(pipeline, input: &input, output: &output, channels: 2)
+            pipeline.processAvailable()
+            let first = block * blockSize - pipeline.latencyFrames
+            if first >= inputEnd && output.contains(where: { abs($0) > 0.00012 }) {
+                precondition(!pipeline.status.nativeHandoffReady.load(ordering: .acquiring),
+                             "The original had ended, but the replacement was still playing")
+                sawReplacementPastInputEnd = true
+            }
+        }
+        precondition(sawReplacementPastInputEnd)
+        precondition(pipeline.status.replacements.load(ordering: .relaxed) == 1)
+        precondition(pipeline.status.nativeHandoffReady.load(ordering: .acquiring))
+        print("Manual handoff waited for a replacement longer than the original.")
     }
 
     private static func testClockDrift(_ input: [Frame], rules: InterfaceSoundRules, sampleRate: Double) {

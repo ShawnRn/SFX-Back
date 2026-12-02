@@ -52,11 +52,13 @@ final class InterfaceAudioPipeline: @unchecked Sendable {
     private let processed: UnsafeMutablePointer<Frame>
     private let capturedEnd = Atomic<Int>(0)
     private let processedEnd = Atomic<Int>(0)
+    private let pendingProcessedAudioEnd = Atomic<Int>(0)
     private let controlQueue = DispatchQueue(label: "com.shawnrain.sfxback.interface-dsp", qos: .userInteractive)
     private var timer: DispatchSourceTimer?
     private var fallback: Fallback?
     private var directFallback = false
     private var lastAudibleInput = -1
+    private var lastAudibleProcessed = -1
     private var nextInputSampleTime: Double?
 
     let latencyFrames: Int
@@ -108,9 +110,14 @@ final class InterfaceAudioPipeline: @unchecked Sendable {
         while index < available {
             let end = min(index + 128, available)
             while index < end {
-                processed[slot(index)] = router.process(raw[slot(index)])
+                let frame = router.process(raw[slot(index)])
+                processed[slot(index)] = frame
+                if frame.peak > 0.00012 {
+                    lastAudibleProcessed = index - lookAhead
+                }
                 index += 1
             }
+            pendingProcessedAudioEnd.store(max(lastAudibleProcessed + 1, router.pendingReplacementEnd), ordering: .relaxed)
             processedEnd.store(index, ordering: .releasing)
         }
     }
@@ -219,6 +226,13 @@ final class InterfaceAudioPipeline: @unchecked Sendable {
             // audible originals waiting in the ring for a future callback.
             let drained = firstOutput > lastAudibleInput
                 && firstOutput >= fallback.firstFrame + transitionFrames
+            status.nativeHandoffReady.store(drained, ordering: .releasing)
+        } else {
+            // A short native cue can be followed by a longer replacement.
+            // Neither delayed originals nor a scheduled replacement may be
+            // discarded by a manual handoff at a momentary quiet spot.
+            let drained = firstOutput > lastAudibleInput
+                && firstOutput >= pendingProcessedAudioEnd.load(ordering: .relaxed)
             status.nativeHandoffReady.store(drained, ordering: .releasing)
         }
         if missingFrames > 0 {

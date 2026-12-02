@@ -51,6 +51,7 @@ final class DiagnosticsModel {
     private let worker: any ProcessTapSession
     private let hardware: HardwareProbe
     private var state = State.idle
+    private var manualStopDeadline: ContinuousClock.Instant?
     @ObservationIgnored private var startupTask: Task<Void, Never>?
     @ObservationIgnored private var supervision: Task<Void, Never>?
     private(set) var isReplacing = false
@@ -84,6 +85,8 @@ final class DiagnosticsModel {
         if case .reconnecting = state { return true }
         return false
     }
+
+    var isStoppingReplacement: Bool { manualStopDeadline != nil }
 
     var statistics: TapStatistics? {
         if case let .monitoring(statistics) = state { return statistics }
@@ -127,6 +130,7 @@ final class DiagnosticsModel {
         guard !isBusy else { return }
         isReplacing = replacementPack != nil
         state = .starting
+        manualStopDeadline = nil
         errorMessage = nil
         startupTask = Task {
             defer { startupTask = nil }
@@ -165,7 +169,8 @@ final class DiagnosticsModel {
             var loggedDiscontinuities: UInt64 = 0
             var releaseDeadline: ContinuousClock.Instant?
             while !Task.isCancelled {
-                do { try await Task.sleep(for: releaseDeadline == nil ? .milliseconds(300) : .milliseconds(40)) }
+                let isDraining = releaseDeadline != nil || manualStopDeadline != nil
+                do { try await Task.sleep(for: isDraining ? .milliseconds(40) : .milliseconds(300)) }
                 catch { return }
                 guard !Task.isCancelled else { return }
                 let frames = status.renderedFrames.load(ordering: .relaxed)
@@ -192,7 +197,11 @@ final class DiagnosticsModel {
                     || current?.map != output.map
                     || current.map({ abs($0.rate - output.rate) < 0.5 }) != true
                     || (try? hardware.processID(process.id)) != process.pid {
-                    reconnect(pack: pack)
+                    if manualStopDeadline != nil {
+                        finishStopping()
+                    } else {
+                        reconnect(pack: pack)
+                    }
                     return
                 }
                 if status.missedPlaybackDeadline.load(ordering: .acquiring) {
@@ -203,18 +212,25 @@ final class DiagnosticsModel {
                         releaseDeadline = now.advanced(by: .milliseconds(600))
                         errorMessage = "处理超时，正在播放缓冲中的系统原声。"
                     }
+                    let faultDeadline = releaseDeadline ?? now
+                    let deadline = min(faultDeadline, manualStopDeadline ?? faultDeadline)
                     if status.nativeHandoffReady.load(ordering: .acquiring)
                         || status.incompatibleBuffers.load(ordering: .relaxed)
-                        || now >= (releaseDeadline ?? now) {
+                        || now >= deadline {
                         errorMessage = "音效处理超过回放时间，已恢复系统原声。"
-                        stop()
+                        finishStopping()
                         return
                     }
                     continue
                 }
                 if status.incompatibleBuffers.load(ordering: .relaxed) || idleTicks >= 6 {
                     errorMessage = "系统音效线路已变化或回放中断，已恢复系统原声。"
-                    stop()
+                    finishStopping()
+                    return
+                }
+                if let manualStopDeadline,
+                   status.nativeHandoffReady.load(ordering: .acquiring) || ContinuousClock.now >= manualStopDeadline {
+                    finishStopping()
                     return
                 }
             }
@@ -264,17 +280,30 @@ final class DiagnosticsModel {
         case .starting, .reconnecting:
             state = .canceling
             startupTask?.cancel()
-        case .monitoring:
-            supervision?.cancel()
-            supervision = nil
-            state = .stopping
-            Task {
-                await worker.stop()
-                state = .idle
-                isReplacing = false
+        case let .monitoring(statistics):
+            guard let status = statistics.replacement else {
+                finishStopping()
+                return
+            }
+            if status.nativeHandoffReady.load(ordering: .acquiring) {
+                finishStopping()
+            } else if manualStopDeadline == nil {
+                manualStopDeadline = ContinuousClock.now.advanced(by: .milliseconds(600))
             }
         case .idle, .canceling, .stopping:
             break
+        }
+    }
+
+    private func finishStopping() {
+        supervision?.cancel()
+        supervision = nil
+        manualStopDeadline = nil
+        state = .stopping
+        Task {
+            await worker.stop()
+            state = .idle
+            isReplacing = false
         }
     }
 }

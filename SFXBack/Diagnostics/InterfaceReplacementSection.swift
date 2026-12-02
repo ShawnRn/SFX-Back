@@ -10,7 +10,7 @@ struct InterfaceReplacementSection: View {
                 Button(model.isStarting ? "取消启用" : "停用替换") {
                     model.stop()
                 }
-                .disabled(!model.isMonitoring)
+                .disabled(!model.isMonitoring || model.isStoppingReplacement)
             } else {
                 Button("启用自动替换") {
                     model.startReplacement(pack: URL(filePath: packPath, directoryHint: .isDirectory))
@@ -18,7 +18,10 @@ struct InterfaceReplacementSection: View {
                 .disabled(packPath.isEmpty || model.isBusy)
             }
 
-            if model.isReconnecting {
+            if model.isStoppingReplacement {
+                Text("正在停用，播放缓冲中的声音。")
+                    .foregroundStyle(.secondary)
+            } else if model.isReconnecting {
                 Text("正在等待兼容的系统音效输出。系统原声照常播放。")
                     .foregroundStyle(.secondary)
             } else if model.isStarting && model.isReplacing {
