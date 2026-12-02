@@ -18,6 +18,7 @@ final class InterfaceAudioPipeline: @unchecked Sendable {
     private let controlQueue = DispatchQueue(label: "com.shawnrain.sfxback.interface-dsp", qos: .userInteractive)
     private var timer: DispatchSourceTimer?
     private var directFallback = false
+    private var nextInputSampleTime: Double?
 
     let latencyFrames: Int
     let status: InterfaceSoundRouter.Status
@@ -26,7 +27,7 @@ final class InterfaceAudioPipeline: @unchecked Sendable {
         self.router = router
         lookAhead = router.lookAhead
         status = router.status
-        latencyFrames = router.lookAhead + max(Int(sampleRate * 0.040), bufferFrames * 3)
+        latencyFrames = router.lookAhead + max(Int(sampleRate * 0.065), bufferFrames * 3)
         raw = .allocate(capacity: Self.capacity)
         raw.initialize(repeating: Frame(), count: Self.capacity)
         processed = .allocate(capacity: Self.capacity)
@@ -65,7 +66,7 @@ final class InterfaceAudioPipeline: @unchecked Sendable {
         }
     }
 
-    func render(input: UnsafePointer<AudioBufferList>, output: UnsafeMutablePointer<AudioBufferList>) {
+    func render(input: UnsafePointer<AudioBufferList>, output: UnsafeMutablePointer<AudioBufferList>, sampleTime: Double? = nil) {
         let input = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
         let output = UnsafeMutableAudioBufferListPointer(output)
         guard let source = StereoIO(input), let destination = StereoIO(output) else {
@@ -76,6 +77,15 @@ final class InterfaceAudioPipeline: @unchecked Sendable {
             status.incompatibleBuffers.store(true, ordering: .relaxed)
             copyDirectly(source, to: destination)
             return
+        }
+
+        if let sampleTime {
+            if let expected = nextInputSampleTime, abs(sampleTime - expected) > 0.5 {
+                _ = status.inputDiscontinuities.wrappingAdd(1, ordering: .relaxed)
+            }
+            nextInputSampleTime = sampleTime + Double(source.count)
+        } else {
+            nextInputSampleTime = nil
         }
 
         let begin = capturedEnd.load(ordering: .relaxed)
@@ -95,9 +105,12 @@ final class InterfaceAudioPipeline: @unchecked Sendable {
 
         let firstOutput = begin - latencyFrames
         let lastOutput = end - 1 - latencyFrames
-        if lastOutput >= 0, lastOutput + lookAhead >= completed {
+        let published = processedEnd.load(ordering: .acquiring)
+        if lastOutput >= 0, lastOutput + lookAhead >= published,
+           !status.missedPlaybackDeadline.load(ordering: .relaxed) {
             // The unprocessed ring has the same delayed timeline as the processed
             // ring. It stays available until supervision releases the muted tap.
+            status.framesMissingAtDeadline.store(lastOutput + lookAhead + 1 - published, ordering: .relaxed)
             status.missedPlaybackDeadline.store(true, ordering: .relaxed)
         }
         let bypass = status.missedPlaybackDeadline.load(ordering: .relaxed)

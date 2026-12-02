@@ -67,7 +67,7 @@ final class ProcessTap {
             kAudioAggregateDeviceIsPrivateKey: true,
             kAudioAggregateDeviceTapListKey: [[
                 kAudioSubTapUIDKey: description.uuid.uuidString,
-                kAudioSubTapDriftCompensationKey: output == nil
+                kAudioSubTapDriftCompensationKey: true
             ]]
         ]
         if let output {
@@ -93,9 +93,11 @@ final class ProcessTap {
         pipeline?.start()
         let meter = self.meter
         try checkAudioStatus(
-            AudioDeviceCreateIOProcIDWithBlock(&ioProc, deviceID, nil) { _, input, _, output, _ in
+            AudioDeviceCreateIOProcIDWithBlock(&ioProc, deviceID, nil) { _, input, inputTime, output, _ in
                 if let pipeline {
-                    pipeline.render(input: input, output: output)
+                    let stamp = inputTime.pointee
+                    let sampleTime = stamp.mFlags.contains(.sampleTimeValid) ? stamp.mSampleTime : nil
+                    pipeline.render(input: input, output: output, sampleTime: sampleTime)
                 } else {
                     meter.measure(input)
                 }

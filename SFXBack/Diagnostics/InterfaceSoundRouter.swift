@@ -6,15 +6,23 @@ final class InterfaceSoundRouter {
     typealias Frame = InterfaceSoundRules.StereoFrame
 
     final class Status: Sendable {
+        final class Counter: Sendable {
+            let value = Atomic<UInt64>(0)
+        }
+
         let ruleNames: [String]
+        let ruleCounts: [Counter]
         let replacements = Atomic<UInt64>(0)
         let lastRule = Atomic<Int>(-1)
         let renderedFrames = Atomic<UInt64>(0)
         let incompatibleBuffers = Atomic<Bool>(false)
         let missedPlaybackDeadline = Atomic<Bool>(false)
+        let framesMissingAtDeadline = Atomic<Int>(0)
+        let inputDiscontinuities = Atomic<UInt64>(0)
 
         init(ruleNames: [String]) {
             self.ruleNames = ruleNames
+            ruleCounts = ruleNames.map { _ in Counter() }
         }
     }
 
@@ -25,6 +33,46 @@ final class InterfaceSoundRouter {
         let left: ChannelFit
         let right: ChannelFit
         var cutoff: Int? = nil
+        var tail: TailGain? = nil
+    }
+
+    private struct TailGain {
+        let from: Frame
+        let to: Frame
+        let start: Int
+
+        func at(_ frame: Int) -> Frame {
+            let t = min(max(Float(frame - start) / Float(InterfaceSoundRouter.interruptionWindow), 0), 1)
+            return Frame(left: from.left + (to.left - from.left) * t, right: from.right + (to.right - from.right) * t)
+        }
+    }
+
+    private struct TailProjection {
+        var originalEnergy = 0.0
+        var capturedEnergy = 0.0
+        var dot = 0.0
+
+        mutating func add(original: Float, captured: Float) {
+            let a = Double(original)
+            let b = Double(captured)
+            originalEnergy += a * a
+            capturedEnergy += b * b
+            dot += a * b
+        }
+
+        var similarity: Double {
+            let energy = originalEnergy * capturedEnergy
+            return energy > 0.000000000001 ? dot / sqrt(energy) : 0
+        }
+
+        func gain(previous: Float) -> Float {
+            guard originalEnergy > 0.000001, capturedEnergy > 0.000001, dot > 0 else { return previous }
+            // Only revise the matched component when the remaining waveform
+            // still strongly resembles the same source on this channel.
+            let ratio = dot / originalEnergy
+            guard similarity >= 0.82, (0.12 ... 3).contains(ratio) else { return previous }
+            return Float(ratio)
+        }
     }
 
     private struct Candidate {
@@ -89,7 +137,9 @@ final class InterfaceSoundRouter {
     private static let interruptionWindow = 96
     private var matches: [Match] = []
     private var bypassFrames = 0
+    private var failedProbes = 0
     private var framesUntilInterruptionCheck = 0
+    private var nextTailSlot = 0
 
     init(rules: InterfaceSoundRules) {
         self.rules = rules
@@ -109,6 +159,7 @@ final class InterfaceSoundRouter {
 
         if framesUntilInterruptionCheck == 0 {
             detectQuietInterruptions(at: position)
+            refreshTailGains(at: position)
             framesUntilInterruptionCheck = Self.interruptionWindow
         }
         framesUntilInterruptionCheck -= 1
@@ -131,17 +182,18 @@ final class InterfaceSoundRouter {
 
         if bypassFrames > 0 {
             bypassFrames -= 1
-        } else if result.peak >= 0.00035, matches.count < Self.maximumMatches {
-            // A failed probe can be reconsidered before the full look-ahead window expires.
-            bypassFrames = max(1, rules.lookAhead / 8)
-            if let candidate = identify(at: position, useResidual: true) {
-                append(candidate, at: position, useResidual: true)
-                removeOriginal(matches[matches.count - 1], at: position, from: &result)
-            } else if !matches.isEmpty, let candidate = identify(at: position, useResidual: false) {
-                // The native player may have replaced the previous sound instead of mixing.
-                append(candidate, at: position, useResidual: false)
-                detectInterruptedVoices(beforeLastAt: position)
-                result = residual(at: position)
+        } else if matches.count < Self.maximumMatches {
+            let lead = rules.lookAhead / 5
+            let preview = residual(at: position + lead)
+            if preview.peak >= 0.00014 {
+                // Confirm a new onset before its first frame reaches playback.
+                let searchRadius = min(rules.radius, rules.lookAhead - lead - rules.rules[0].fingerprint.count)
+                replaceIfRecognized(at: position, searchAt: position + lead, radius: searchRadius, result: &result)
+            } else if result.peak >= 0.00035 {
+                replaceIfRecognized(at: position, searchAt: position, radius: rules.radius, result: &result)
+            } else {
+                failedProbes = 0
+                bypassFrames = max(1, rules.lookAhead / 60)
             }
         }
 
@@ -158,11 +210,34 @@ final class InterfaceSoundRouter {
         return result
     }
 
+    private func replaceIfRecognized(at position: Int, searchAt: Int, radius: Int, result: inout Frame) {
+        let interval = max(1, rules.lookAhead / 8)
+        if let match = confirmedMatch(at: position, searchAt: searchAt, radius: radius, useResidual: true) {
+            failedProbes = 0
+            bypassFrames = interval
+            append(match)
+            removeOriginal(match, at: position, from: &result)
+        } else if !matches.isEmpty,
+                  let match = confirmedMatch(at: position, searchAt: searchAt, radius: radius, useResidual: false) {
+            // The native player may have replaced the previous sound instead of mixing.
+            failedProbes = 0
+            bypassFrames = interval
+            append(match)
+            detectInterruptedVoices(beforeLastAt: position)
+            result = residual(at: position)
+        } else {
+            // A sustained unrelated sound should not keep the worker running both searches.
+            failedProbes = min(failedProbes + 1, 3)
+            bypassFrames = interval * failedProbes
+        }
+    }
+
     private func detectQuietInterruptions(at position: Int) {
         // Without a confirmed replacement sound, only actual silence proves there
         // is no source to subtract. A louder overlapping sound can mask correlation.
         guard !matches.isEmpty else { return }
-        let silent = (0 ..< Self.interruptionWindow).allSatisfy {
+        let quietWindow = max(Self.interruptionWindow, rules.lookAhead / 7)
+        let silent = (0 ..< quietWindow).allSatisfy {
             history[(position + $0) % history.count].peak < 0.00012
         }
         guard silent else { return }
@@ -170,7 +245,7 @@ final class InterfaceSoundRouter {
         for slot in matches.indices {
             let active = matches[slot]
             guard active.cutoff == nil, position > active.originalStart + Self.interruptionWindow else { continue }
-            let hasPredictedAudio = (0 ..< Self.interruptionWindow).contains {
+            let hasPredictedAudio = (0 ..< quietWindow).contains {
                 predictedOriginal(active, at: position + $0).peak > 0.002
             }
             if hasPredictedAudio { matches[slot].cutoff = position }
@@ -202,11 +277,53 @@ final class InterfaceSoundRouter {
         }
     }
 
+    private func refreshTailGains(at position: Int) {
+        let window = max(Self.interruptionWindow, rules.lookAhead / 6)
+        for offset in matches.indices {
+            let slot = (nextTailSlot + offset) % matches.count
+            let match = matches[slot]
+            guard match.cutoff == nil else { continue }
+            let rule = rules.rules[match.rule]
+            let end = match.originalStart + rule.original.count
+            let replacementEnd = match.replacementStart + rule.replacement.count
+            guard end > replacementEnd,
+                  position >= replacementEnd - 3 * window,
+                  position < end else { continue }
+
+            var left = TailProjection()
+            var right = TailProjection()
+            // Center the analysis on the samples being emitted and use the
+            // existing look-ahead to track the decay before it becomes audible.
+            let first = max(match.originalStart, position - window / 2)
+            let last = min(end, position + window / 2)
+            for frame in first ..< last {
+                let expected = predictedOriginal(match, at: frame)
+                var observed = history[frame % history.count]
+                for other in matches.indices where other != slot {
+                    removeOriginal(matches[other], at: frame, from: &observed)
+                }
+                left.add(original: expected.left, captured: observed.left)
+                right.add(original: expected.right, captured: observed.right)
+            }
+            let previous = match.tail?.at(position) ?? Frame(left: 1, right: 1)
+            let next = Frame(left: left.gain(previous: previous.left), right: right.gain(previous: previous.right))
+            matches[slot].tail = TailGain(from: previous, to: next, start: position)
+            // Bound the extra fit to one voice per interval during a burst.
+            nextTailSlot = (slot + 1) % matches.count
+            return
+        }
+    }
+
     private func removeOriginal(_ active: Match, at position: Int, from result: inout Frame) {
         if let cutoff = active.cutoff, position >= cutoff { return }
         let expected = predictedOriginal(active, at: position)
-        result.left -= expected.left
-        result.right -= expected.right
+        if let gain = active.tail?.at(position) {
+            result.left -= gain.left * expected.left
+            result.right -= gain.right * expected.right
+        } else {
+            result.left -= expected.left
+            result.right -= expected.right
+        }
     }
 
     private func predictedOriginal(_ active: Match, at position: Int) -> Frame {
@@ -274,18 +391,63 @@ final class InterfaceSoundRouter {
         return useResidual ? residual(at: position) : history[position % history.count]
     }
 
-    private func append(_ candidate: Candidate, at position: Int, useResidual: Bool) {
+    private func confirmedMatch(at position: Int, searchAt: Int, radius: Int, useResidual: Bool) -> Match? {
+        guard let candidate = identify(at: searchAt, radius: radius, useResidual: useResidual) else { return nil }
+        let candidateRule = rules.rules[candidate.rule]
+        let available = cursor - candidate.start
+        let sampleCount = min(candidateRule.original.count, available, rules.lookAhead * 5 / 6)
+        guard sampleCount >= rules.lookAhead * 3 / 5 else { return nil }
+
         let match = fittedMatch(candidate, at: position, useResidual: useResidual)
+        if !useResidual, rawStillMatchesAnExistingVoice(at: candidate.start, count: sampleCount) {
+            return nil
+        }
+
+        // The short onset search can confuse the repeated oscillations in a
+        // reverb tail with a new effect. Confirm the stereo waveform beyond
+        // the strongest search segment before adding another playback voice.
+        var projection = TailProjection()
+        for offset in 0 ..< sampleCount {
+            let frame = candidate.start + offset
+            let expected = predictedOriginal(match, at: frame)
+            let observed = sample(at: frame, useResidual: useResidual)
+            projection.add(original: expected.left, captured: observed.left)
+            projection.add(original: expected.right, captured: observed.right)
+        }
+        guard projection.similarity >= 0.91 else { return nil }
+        return match
+    }
+
+    private func rawStillMatchesAnExistingVoice(at start: Int, count: Int) -> Bool {
+        for active in matches where active.cutoff == nil {
+            let end = active.originalStart + rules.rules[active.rule].original.count
+            guard max(start, active.originalStart) < min(start + count, end) else { continue }
+            var projection = TailProjection()
+            for offset in 0 ..< count {
+                let frame = start + offset
+                let expected = predictedOriginal(active, at: frame)
+                let observed = sample(at: frame, useResidual: false)
+                projection.add(original: expected.left, captured: observed.left)
+                projection.add(original: expected.right, captured: observed.right)
+            }
+            if projection.similarity >= 0.88 { return true }
+        }
+        return false
+    }
+
+    private func append(_ match: Match) {
         matches.append(match)
         status.lastRule.store(match.rule, ordering: .relaxed)
+        _ = status.ruleCounts[match.rule].value.wrappingAdd(1, ordering: .relaxed)
         _ = status.replacements.wrappingAdd(1, ordering: .relaxed)
     }
 
-    private func identify(at position: Int, useResidual: Bool) -> Candidate? {
-        let radius = rules.radius
+    private func identify(at position: Int, radius: Int, useResidual: Bool) -> Candidate? {
+        let numberOfShifts = 2 * radius + 1
+        let probeLength = rules.rules[0].fingerprint.count + 2 * radius
         var previous = sample(at: position - radius - 1, useResidual: useResidual).mono
         var current = sample(at: position - radius, useResidual: useResidual).mono
-        for index in probe.indices {
+        for index in 0 ..< probeLength {
             let next = sample(at: position - radius + index + 1, useResidual: useResidual).mono
             probe[index] = InterfaceSoundRules.filtered(previous, current, next)
             previous = current
@@ -299,11 +461,12 @@ final class InterfaceSoundRouter {
             probe.withUnsafeBufferPointer { samples in
                 rule.fingerprint.withUnsafeBufferPointer { reference in
                     guard let samples = samples.baseAddress, let reference = reference.baseAddress else { return }
-                    vDSP_conv(samples, 1, reference, 1, &dotProducts, 1, vDSP_Length(dotProducts.count), length)
+                    vDSP_conv(samples, 1, reference, 1, &dotProducts, 1, vDSP_Length(numberOfShifts), length)
                     var firstEnergy: Float = 0
                     vDSP_svesq(samples, 1, &firstEnergy, length)
                     var energy = Double(firstEnergy)
-                    for (shift, dot) in dotProducts.enumerated() {
+                    for shift in 0 ..< numberOfShifts {
+                        let dot = dotProducts[shift]
                         if shift > 0 {
                             let leaving = Double(samples[shift - 1])
                             let entering = Double(samples[shift + Int(length) - 1])
@@ -314,7 +477,7 @@ final class InterfaceSoundRouter {
                             let start = position - radius + shift - rule.fingerprintStart
                             let isDuplicate = matches.contains { active in
                                 guard active.rule == index else { return false }
-                                return abs(active.originalStart - start) <= radius / 3
+                                return abs(active.originalStart - start) <= radius
                             }
                             guard !isDuplicate else { continue }
                             bestScore = score

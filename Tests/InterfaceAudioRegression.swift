@@ -57,8 +57,99 @@ struct InterfaceAudioRegression {
             for (actual, original) in zip(output, unknown) {
                 precondition(actual.left == original.left && actual.right == original.right)
             }
+            testScreenshotTail(rules: rules, sampleRate: rate)
+            testScreenshotLookalike(rules: rules, sampleRate: rate)
+            testRecognizedOnset(rules: rules, sampleRate: rate)
             testPipeline(rules: rules, sampleRate: rate)
         }
+    }
+
+    private static func testScreenshotTail(rules: InterfaceSoundRules, sampleRate: Double) {
+        guard let screenshot = rules.rules.first(where: { $0.name == "截屏" }) else {
+            fatalError("The regression requires the new and classic screenshot sounds.")
+        }
+        let start = Int(sampleRate * 0.10)
+        let unknownStart = Int(sampleRate * 0.615)
+        let unknownLength = Int(sampleRate * 0.048)
+        var input = Array(repeating: Frame(), count: start + screenshot.original.count + Int(sampleRate * 0.1))
+        var unknown = input
+
+        for index in screenshot.original.indices {
+            let t = Double(index) / sampleRate
+            let change = Float(min(max((t - 0.46) / 0.09, 0), 1))
+            let sample = screenshot.original[index]
+            input[start + index] = Frame(
+                left: sample.left * (0.62 + 0.37 * change),
+                right: sample.right * (0.81 - 0.34 * change)
+            )
+        }
+        for index in 0 ..< unknownLength {
+            let tone = Float(sin(Double(index) * 2 * .pi * 730 / sampleRate)) * 0.006
+            let frame = start + unknownStart + index
+            unknown[frame] = Frame(left: tone, right: tone * -0.85)
+            input[frame].left += unknown[frame].left
+            input[frame].right += unknown[frame].right
+        }
+
+        let router = InterfaceSoundRouter(rules: rules)
+        let output = input.map(router.process)
+        let tailStart = start + Int(sampleRate * 0.545)
+        let tailEnd = start + screenshot.original.count
+        var squaredError: Float = 0
+        var referenceEnergy: Float = 0
+        for frame in tailStart ..< tailEnd {
+            let actual = output[frame + rules.lookAhead]
+            let expected = unknown[frame]
+            let left = actual.left - expected.left
+            let right = actual.right - expected.right
+            squaredError += left * left + right * right
+            referenceEnergy += expected.left * expected.left + expected.right * expected.right
+        }
+        let residualRMS = sqrt(squaredError / Float(2 * (tailEnd - tailStart)))
+        precondition(router.status.replacements.load(ordering: .relaxed) == 1)
+        precondition(referenceEnergy > 0 && residualRMS < 0.000005)
+        print(Int(sampleRate), "screenshot tail residual RMS", residualRMS)
+    }
+
+    private static func testScreenshotLookalike(rules: InterfaceSoundRules, sampleRate: Double) {
+        guard let screenshot = rules.rules.first(where: { $0.name == "截屏" }) else {
+            fatalError("The regression requires the screenshot sounds.")
+        }
+        let start = Int(sampleRate * 0.08)
+        let length = min(screenshot.original.count, rules.lookAhead)
+        var input = Array(repeating: Frame(), count: start + length + 2 * rules.lookAhead)
+        for frame in 0 ..< length {
+            // Keep the same monaural fingerprint while giving the stereo
+            // signal a different shape. The short onset search is insufficient.
+            let mono = screenshot.original[frame].mono * 0.65
+            let side = Float(sin(Double(frame) * 2 * .pi * 640 / sampleRate)) * 0.12
+            input[start + frame] = Frame(left: mono + side, right: mono - side)
+        }
+        let router = InterfaceSoundRouter(rules: rules)
+        let output = input.map(router.process).dropFirst(rules.lookAhead)
+        precondition(router.status.replacements.load(ordering: .relaxed) == 0)
+        for (actual, original) in zip(output, input) {
+            precondition(actual.left == original.left && actual.right == original.right)
+        }
+        print(Int(sampleRate), "screenshot lookalike passed through instead of retriggering")
+    }
+
+    private static func testRecognizedOnset(rules: InterfaceSoundRules, sampleRate: Double) {
+        let start = Int(sampleRate * 0.11)
+        for rule in rules.rules {
+            let router = InterfaceSoundRouter(rules: rules)
+            var detectedAt: Int?
+            for index in 0 ..< start + rule.original.count + rules.lookAhead {
+                let audio = rule.original.indices.contains(index - start) ? rule.original[index - start] : Frame()
+                _ = router.process(Frame(left: audio.left * 0.74, right: audio.right * 0.74))
+                if detectedAt == nil, router.status.replacements.load(ordering: .relaxed) != 0 {
+                    detectedAt = index - rules.lookAhead
+                }
+            }
+            precondition(router.status.replacements.load(ordering: .relaxed) == 1)
+            precondition((detectedAt ?? Int.max) <= start, "Played the onset before recognizing \(rule.name)")
+        }
+        print(Int(sampleRate), "every known sample recognized before its onset reached playback")
     }
 
     private static func testPipeline(rules: InterfaceSoundRules, sampleRate: Double) {

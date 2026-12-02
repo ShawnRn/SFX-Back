@@ -102,21 +102,31 @@ final class DiagnosticsModel {
             var lastFrames: UInt64 = 0
             var idleTicks = 0
             var loggedCount: UInt64 = 0
+            var loggedDiscontinuities: UInt64 = 0
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
                 let frames = status.renderedFrames.load(ordering: .relaxed)
                 idleTicks = frames == lastFrames ? idleTicks + 1 : 0
                 lastFrames = frames
+                let discontinuities = status.inputDiscontinuities.load(ordering: .relaxed)
+                if discontinuities != loggedDiscontinuities {
+                    logger.notice("System audio sample clock discontinuities: \(discontinuities)")
+                    loggedDiscontinuities = discontinuities
+                }
                 let count = status.replacements.load(ordering: .relaxed)
                 if count != loggedCount {
                     let last = status.lastRule.load(ordering: .relaxed)
                     if status.ruleNames.indices.contains(last) {
-                        logger.info("Replaced \(status.ruleNames[last], privacy: .public) (session count \(count))")
+                        let breakdown = zip(status.ruleNames, status.ruleCounts).map { name, counter in
+                            "\(name)=\(counter.value.load(ordering: .relaxed))"
+                        }.joined(separator: ", ")
+                        logger.info("Replaced \(status.ruleNames[last], privacy: .public) (session count \(count), \(breakdown, privacy: .public))")
                     }
                     loggedCount = count
                 }
                 if status.missedPlaybackDeadline.load(ordering: .relaxed) {
-                    logger.error("Interface DSP missed a playback deadline; routing original audio")
+                    let missing = status.framesMissingAtDeadline.load(ordering: .relaxed)
+                    logger.error("Interface DSP missed a playback deadline (\(missing) frames); routing original audio")
                     errorMessage = "音效处理超过回放时间，已恢复系统原声。"
                     stop()
                     return
