@@ -27,7 +27,7 @@ struct DiagnosticsSection: View {
                     Button("开始监听") {
                         model.start()
                     }
-                    .disabled(model.isBusy || model.selectedProcessID == nil)
+                    .disabled(model.isBusy || (!model.processes.isEmpty && model.selectedProcessID == nil))
                 }
             }
 
@@ -41,11 +41,6 @@ struct DiagnosticsSection: View {
             Text("系统音频诊断")
         } footer: {
             Text("开始监听时，macOS 可能请求系统音频录制权限。诊断仅显示电平和计数，系统音频照常播放。")
-        }
-        .task {
-            if !model.isBusy {
-                model.refresh()
-            }
         }
     }
 }

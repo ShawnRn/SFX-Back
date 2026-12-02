@@ -54,6 +54,10 @@ final class DiagnosticsModel {
     }
 
     func start() {
+        guard !isBusy else { return }
+        if processes.isEmpty {
+            refresh()
+        }
         guard let process = processes.first(where: { $0.id == selectedProcessID }) else { return }
         start(process: process, replacementPack: nil)
     }

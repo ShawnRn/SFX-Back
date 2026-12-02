@@ -21,7 +21,7 @@ SFX Back 是一个 macOS 菜单栏 App，目标是在现代 macOS 上恢复 Big 
 
 `Config/Signing.xcconfig` 可选载入同目录下的 `Signing.local.xcconfig`。在本机开发时，可将该本地文件中的 `CODE_SIGN_STYLE` 设为 `Manual`，将 `CODE_SIGN_IDENTITY` 设为钥匙串中有效的 Apple Development 签名标识。Git 忽略本地文件。构建保留相同的包标识及签名身份，有助于 macOS 在更新构建后识别同一个 App。
 
-常规启动不会打开音频 tap。点击启用自动替换或开始诊断时，macOS 才会核对系统音频录制授权。首次切换签名身份时，macOS 仍可能要求授权。
+常规启动不会枚举 Core Audio 进程或打开音频 tap。点击启用自动替换或开始诊断时，macOS 才会核对系统音频录制授权。首次切换签名身份时，macOS 仍可能要求授权。
 
 ## 高频替换回归
 
