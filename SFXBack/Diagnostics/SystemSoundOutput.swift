@@ -4,6 +4,7 @@ import Foundation
 struct SystemSoundOutput: Sendable {
     let id: AudioObjectID
     let uid: String
+    let channels: Int
 
     static func currentID() throws -> AudioObjectID {
         var id = AudioObjectID(kAudioObjectUnknown)
@@ -30,8 +31,9 @@ struct SystemSoundOutput: Sendable {
         uid = value.takeRetainedValue() as String
 
         // The physical device must contribute only playback streams to the aggregate.
+        channels = try Self.streamChannels(of: id, scope: kAudioObjectPropertyScopeOutput)
         guard try Self.streamChannels(of: id, scope: kAudioObjectPropertyScopeInput) == 0,
-              try Self.streamChannels(of: id, scope: kAudioObjectPropertyScopeOutput) == 2 else {
+              (1 ... 2).contains(channels) else {
             throw Self.unsupported()
         }
     }
@@ -59,9 +61,9 @@ struct SystemSoundOutput: Sendable {
         return Int(count)
     }
 
-    static func validateAggregate(_ id: AudioObjectID, rate: Double) throws {
+    static func validateAggregate(_ id: AudioObjectID, rate: Double, outputChannels: Int) throws {
         guard try streamChannels(of: id, scope: kAudioObjectPropertyScopeInput) == 2,
-              try streamChannels(of: id, scope: kAudioObjectPropertyScopeOutput) == 2 else {
+              try streamChannels(of: id, scope: kAudioObjectPropertyScopeOutput) == outputChannels else {
             throw unsupported()
         }
         var address = property(kAudioDevicePropertyStreamFormat)
@@ -72,7 +74,7 @@ struct SystemSoundOutput: Sendable {
             AudioObjectGetPropertyData(id, &address, 0, nil, &size, &format),
             operation: "读取界面音效输出格式"
         )
-        guard isFloatPCM(format), format.mChannelsPerFrame == 2, abs(format.mSampleRate - rate) < 0.5 else {
+        guard isFloatPCM(format), format.mChannelsPerFrame == UInt32(outputChannels), abs(format.mSampleRate - rate) < 0.5 else {
             throw unsupported()
         }
     }
@@ -107,7 +109,7 @@ struct SystemSoundOutput: Sendable {
 
     private static func unsupported() -> CocoaError {
         CocoaError(.featureUnsupported, userInfo: [
-            NSLocalizedDescriptionKey: "当前系统音效设备不符合立体声替换条件。已保留系统原声。"
+            NSLocalizedDescriptionKey: "当前设备不符合单声道或立体声输出替换条件。已保留系统原声。"
         ])
     }
 }

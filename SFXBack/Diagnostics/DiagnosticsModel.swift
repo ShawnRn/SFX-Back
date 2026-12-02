@@ -12,6 +12,7 @@ final class DiagnosticsModel {
     private let logger = Logger(subsystem: "com.shawnrain.sfxback", category: "InterfaceSounds")
     private let worker = ProcessTapWorker()
     private var state = State.idle
+    @ObservationIgnored private var startupTask: Task<Void, Never>?
     @ObservationIgnored private var supervision: Task<Void, Never>?
     private(set) var isReplacing = false
     private(set) var processes: [AudioProcess] = []
@@ -78,7 +79,8 @@ final class DiagnosticsModel {
         isReplacing = replacementPack != nil
         state = .starting
         errorMessage = nil
-        Task {
+        startupTask = Task {
+            defer { startupTask = nil }
             do {
                 let statistics = try await worker.start(process: process, replacementPack: replacementPack)
                 if case .canceling = state {
@@ -152,6 +154,7 @@ final class DiagnosticsModel {
         switch state {
         case .starting:
             state = .canceling
+            startupTask?.cancel()
         case .monitoring:
             supervision?.cancel()
             supervision = nil

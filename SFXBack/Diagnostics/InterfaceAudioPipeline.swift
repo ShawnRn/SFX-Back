@@ -11,6 +11,9 @@ final class InterfaceAudioPipeline: @unchecked Sendable {
     private static let capacity = 1 << 16
     private let router: InterfaceSoundRouter
     private let lookAhead: Int
+    private let outputChannels: Int
+    private let outputReady = Atomic<Bool>(false)
+    private let activated = Atomic<Bool>(false)
     private let raw: UnsafeMutablePointer<Frame>
     private let processed: UnsafeMutablePointer<Frame>
     private let capturedEnd = Atomic<Int>(0)
@@ -23,9 +26,10 @@ final class InterfaceAudioPipeline: @unchecked Sendable {
     let latencyFrames: Int
     let status: InterfaceSoundRouter.Status
 
-    init(router: InterfaceSoundRouter, sampleRate: Double, bufferFrames: Int) {
+    init(router: InterfaceSoundRouter, sampleRate: Double, bufferFrames: Int, outputChannels: Int) {
         self.router = router
         lookAhead = router.lookAhead
+        self.outputChannels = outputChannels
         status = router.status
         latencyFrames = router.lookAhead + max(Int(sampleRate * 0.065), bufferFrames * 3)
         raw = .allocate(capacity: Self.capacity)
@@ -33,6 +37,10 @@ final class InterfaceAudioPipeline: @unchecked Sendable {
         processed = .allocate(capacity: Self.capacity)
         processed.initialize(repeating: Frame(), count: Self.capacity)
     }
+
+    var isOutputReady: Bool { outputReady.load(ordering: .acquiring) }
+
+    func activate() { activated.store(true, ordering: .releasing) }
 
     func start() {
         let timer = DispatchSource.makeTimerSource(queue: controlQueue)
@@ -69,13 +77,26 @@ final class InterfaceAudioPipeline: @unchecked Sendable {
     func render(input: UnsafePointer<AudioBufferList>, output: UnsafeMutablePointer<AudioBufferList>, sampleTime: Double? = nil) {
         let input = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
         let output = UnsafeMutableAudioBufferListPointer(output)
-        guard let source = StereoIO(input), let destination = StereoIO(output) else {
-            status.incompatibleBuffers.store(true, ordering: .relaxed)
+        let isActive = activated.load(ordering: .acquiring)
+        guard let source = DeviceIO(input, allowMono: false),
+              let destination = DeviceIO(output, allowMono: outputChannels == 1),
+              source.count > 0, destination.count > 0 else {
+            if isActive { status.incompatibleBuffers.store(true, ordering: .relaxed) }
             return
         }
-        guard source.count == destination.count else {
-            status.incompatibleBuffers.store(true, ordering: .relaxed)
-            copyDirectly(source, to: destination)
+        guard source.count == destination.count, destination.channels == outputChannels else {
+            if isActive {
+                status.incompatibleBuffers.store(true, ordering: .relaxed)
+                copyDirectly(source, to: destination)
+            }
+            return
+        }
+        guard isActive else {
+            // The tap is unmuted during startup. Prove playback can accept the
+            // same layout without sending a second copy of the original sound.
+            if !outputReady.load(ordering: .relaxed) {
+                outputReady.store(true, ordering: .releasing)
+            }
             return
         }
 
@@ -127,7 +148,7 @@ final class InterfaceAudioPipeline: @unchecked Sendable {
         _ = status.renderedFrames.wrappingAdd(UInt64(destination.count), ordering: .relaxed)
     }
 
-    private func copyDirectly(_ source: StereoIO, to destination: StereoIO) {
+    private func copyDirectly(_ source: DeviceIO, to destination: DeviceIO) {
         for index in 0 ..< min(source.count, destination.count) {
             destination.write(source.read(index), at: index)
         }
@@ -137,18 +158,26 @@ final class InterfaceAudioPipeline: @unchecked Sendable {
         index & (Self.capacity - 1)
     }
 
-    private struct StereoIO {
+    private struct DeviceIO {
         let left: UnsafeMutablePointer<Float>
         let right: UnsafeMutablePointer<Float>
         let stride: Int
         let count: Int
+        let channels: Int
 
-        init?(_ buffers: UnsafeMutableAudioBufferListPointer) {
-            if buffers.count == 1, buffers[0].mNumberChannels == 2, let data = buffers[0].mData {
+        init?(_ buffers: UnsafeMutableAudioBufferListPointer, allowMono: Bool) {
+            if allowMono, buffers.count == 1, buffers[0].mNumberChannels == 1, let data = buffers[0].mData {
+                left = data.assumingMemoryBound(to: Float.self)
+                right = left
+                stride = 1
+                count = Int(buffers[0].mDataByteSize) / MemoryLayout<Float>.stride
+                channels = 1
+            } else if buffers.count == 1, buffers[0].mNumberChannels == 2, let data = buffers[0].mData {
                 left = data.assumingMemoryBound(to: Float.self)
                 right = left + 1
                 stride = 2
                 count = Int(buffers[0].mDataByteSize) / (2 * MemoryLayout<Float>.stride)
+                channels = 2
             } else if buffers.count == 2, buffers[0].mNumberChannels == 1, buffers[1].mNumberChannels == 1,
                       buffers[0].mDataByteSize == buffers[1].mDataByteSize,
                       let leftData = buffers[0].mData, let rightData = buffers[1].mData {
@@ -156,6 +185,7 @@ final class InterfaceAudioPipeline: @unchecked Sendable {
                 right = rightData.assumingMemoryBound(to: Float.self)
                 stride = 1
                 count = Int(buffers[0].mDataByteSize) / MemoryLayout<Float>.stride
+                channels = 2
             } else { return nil }
         }
 
@@ -164,8 +194,12 @@ final class InterfaceAudioPipeline: @unchecked Sendable {
         }
 
         func write(_ frame: Frame, at index: Int) {
-            left[index * stride] = frame.left
-            right[index * stride] = frame.right
+            if channels == 1 {
+                left[index] = frame.left * 0.5 + frame.right * 0.5
+            } else {
+                left[index * stride] = frame.left
+                right[index * stride] = frame.right
+            }
         }
     }
 }

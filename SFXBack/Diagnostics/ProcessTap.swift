@@ -13,6 +13,7 @@ final class ProcessTap {
     private var deviceID = AudioObjectID(kAudioObjectUnknown)
     private var ioProc: AudioDeviceIOProcID?
     private var started = false
+    private var pendingReplacement: (description: CATapDescription, pipeline: InterfaceAudioPipeline)?
 
     init(process: AudioProcess, replacementPack: URL?) throws {
         do {
@@ -39,8 +40,21 @@ final class ProcessTap {
         let description = CATapDescription(stereoMixdownOfProcesses: [process.id])
         description.name = output == nil ? "SFX Back Diagnostics" : "SFX Back Interface Sounds"
         description.isPrivate = true
-        description.muteBehavior = output == nil ? .unmuted : .mutedWhenTapped
+        description.muteBehavior = .unmuted
         try checkAudioStatus(AudioHardwareCreateProcessTap(description, &tapID), operation: "创建进程 tap")
+        if output != nil {
+            var descriptionAddress = property(kAudioTapPropertyDescription)
+            var settable = DarwinBoolean(false)
+            try checkAudioStatus(
+                AudioObjectIsPropertySettable(tapID, &descriptionAddress, &settable),
+                operation: "检查系统音效接管能力"
+            )
+            guard settable.boolValue else {
+                throw CocoaError(.featureUnsupported, userInfo: [
+                    NSLocalizedDescriptionKey: "系统无法在音效输出就绪后切换接管，已保留原声。"
+                ])
+            }
+        }
 
         var address = property(kAudioTapPropertyFormat)
         var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
@@ -81,16 +95,19 @@ final class ProcessTap {
             operation: "创建私有聚合设备"
         )
 
-        if output != nil {
-            try SystemSoundOutput.validateAggregate(deviceID, rate: format.mSampleRate)
-        }
-        let pipeline = try router.map {
-            InterfaceAudioPipeline(
-                router: $0, sampleRate: format.mSampleRate,
-                bufferFrames: try SystemSoundOutput.bufferFrameCount(of: deviceID)
+        let pipeline: InterfaceAudioPipeline?
+        if let output, let router {
+            try SystemSoundOutput.validateAggregate(deviceID, rate: format.mSampleRate, outputChannels: output.channels)
+            let route = InterfaceAudioPipeline(
+                router: router, sampleRate: format.mSampleRate,
+                bufferFrames: try SystemSoundOutput.bufferFrameCount(of: deviceID),
+                outputChannels: output.channels
             )
+            pendingReplacement = (description, route)
+            pipeline = route
+        } else {
+            pipeline = nil
         }
-        pipeline?.start()
         let meter = self.meter
         try checkAudioStatus(
             AudioDeviceCreateIOProcIDWithBlock(&ioProc, deviceID, nil) { _, input, inputTime, output, _ in
@@ -113,7 +130,41 @@ final class ProcessTap {
         started = true
     }
 
+    func activateReplacement() async throws {
+        try Task.checkCancellation()
+        guard let (description, pipeline) = pendingReplacement else { return }
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(3))
+        while !pipeline.isOutputReady {
+            guard !pipeline.status.incompatibleBuffers.load(ordering: .relaxed), clock.now < deadline else {
+                throw CocoaError(.featureUnsupported, userInfo: [
+                    NSLocalizedDescriptionKey: "系统音效输出尚未就绪，已保留原声。"
+                ])
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        guard !pipeline.status.incompatibleBuffers.load(ordering: .relaxed) else {
+            throw CocoaError(.featureUnsupported, userInfo: [
+                NSLocalizedDescriptionKey: "系统音效输出格式已变化，已保留原声。"
+            ])
+        }
+
+        try Task.checkCancellation()
+        var address = property(kAudioTapPropertyDescription)
+        description.muteBehavior = .mutedWhenTapped
+        var value = Unmanaged.passUnretained(description)
+        pipeline.start()
+        try checkAudioStatus(
+            AudioObjectSetPropertyData(tapID, &address, 0, nil, UInt32(MemoryLayout.size(ofValue: value)), &value),
+            operation: "启用系统音效接管"
+        )
+        pipeline.activate()
+        pendingReplacement = nil
+    }
+
     func stop() {
+        pendingReplacement = nil
         if let ioProc {
             if started {
                 AudioDeviceStop(deviceID, ioProc)
@@ -149,8 +200,15 @@ actor ProcessTapWorker {
 
     private var tap: ProcessTap?
 
-    func start(process: AudioProcess, replacementPack: URL?) throws -> TapStatistics {
+    func start(process: AudioProcess, replacementPack: URL?) async throws -> TapStatistics {
+        try Task.checkCancellation()
         let tap = try ProcessTap(process: process, replacementPack: replacementPack)
+        do {
+            try await tap.activateReplacement()
+        } catch {
+            tap.stop()
+            throw error
+        }
         self.tap = tap
         return TapStatistics(
             meter: tap.meter,

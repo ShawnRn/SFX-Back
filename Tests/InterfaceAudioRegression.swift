@@ -227,49 +227,73 @@ struct InterfaceAudioRegression {
 
     private static func testPipeline(rules: InterfaceSoundRules, sampleRate: Double) {
         let blockSize = 512
-        for stallWorker in [false, true] {
-            let pipeline = InterfaceAudioPipeline(
-                router: InterfaceSoundRouter(rules: rules), sampleRate: sampleRate, bufferFrames: blockSize
-            )
-            // Silence and a non-matching test tone, across the ring wrap.
-            let frames = (0 ..< 160 * blockSize).map { index in
-                Float(sin(Double(index) * 0.076)) * 0.018
-            }
-            var input = Array(repeating: Float(0), count: 2 * blockSize)
-            var output = input
-            for block in 0 ..< 160 {
-                for index in 0 ..< blockSize {
-                    let sample = frames[block * blockSize + index]
-                    input[2 * index] = sample
-                    input[2 * index + 1] = -sample
-                }
-                input.withUnsafeMutableBytes { source in
-                    output.withUnsafeMutableBytes { destination in
-                        var input = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
-                            mNumberChannels: 2, mDataByteSize: UInt32(source.count), mData: source.baseAddress
-                        ))
-                        var output = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
-                            mNumberChannels: 2, mDataByteSize: UInt32(destination.count), mData: destination.baseAddress
-                        ))
-                        pipeline.render(input: &input, output: &output)
+        let frames = (0 ..< 160 * blockSize).map { index in
+            Float(sin(Double(index) * 0.076)) * 0.018
+        }
+        for outputChannels in [1, 2] {
+            for stallWorker in [false, true] {
+                let pipeline = InterfaceAudioPipeline(
+                    router: InterfaceSoundRouter(rules: rules), sampleRate: sampleRate,
+                    bufferFrames: blockSize, outputChannels: outputChannels
+                )
+                var input = Array(repeating: Float(0.1), count: 2 * blockSize)
+                var output = Array(repeating: Float(0), count: outputChannels * blockSize)
+                precondition(!pipeline.isOutputReady)
+                var shortOutput = Array(repeating: Float(0), count: outputChannels * (blockSize - 1))
+                render(pipeline, input: &input, output: &shortOutput, channels: outputChannels)
+                precondition(!pipeline.isOutputReady, "A partial startup buffer is not proof of playback")
+                precondition(!pipeline.status.incompatibleBuffers.load(ordering: .relaxed))
+                render(pipeline, input: &input, output: &output, channels: outputChannels)
+                precondition(pipeline.isOutputReady)
+                precondition(output.allSatisfy { $0 == 0 }, "An unmuted tap must not replay its input")
+                precondition(pipeline.status.renderedFrames.load(ordering: .relaxed) == 0)
+                pipeline.activate()
+
+                for block in 0 ..< 160 {
+                    for index in 0 ..< blockSize {
+                        let sample = frames[block * blockSize + index]
+                        input[2 * index] = sample
+                        input[2 * index + 1] = -sample * 0.5
+                    }
+                    render(pipeline, input: &input, output: &output, channels: outputChannels)
+                    if !stallWorker || block < 45 {
+                        pipeline.processAvailable()
+                    }
+                    for index in 0 ..< blockSize {
+                        let frame = block * blockSize + index - pipeline.latencyFrames
+                        let expected = frame < 0 ? Float(0) : frames[frame]
+                        if outputChannels == 1 {
+                            precondition(output[index] == expected * 0.25, "Incorrect mono downmix")
+                        } else {
+                            precondition(output[2 * index] == expected && output[2 * index + 1] == -expected * 0.5)
+                        }
+                    }
+                    // The production supervisor releases the tap on this transition.
+                    if stallWorker && pipeline.status.missedPlaybackDeadline.load(ordering: .relaxed) {
+                        precondition(block >= 45)
+                        break
                     }
                 }
-                if !stallWorker || block < 45 {
-                    pipeline.processAvailable()
-                }
-                for index in 0 ..< blockSize {
-                    let frame = block * blockSize + index - pipeline.latencyFrames
-                    let expected = frame < 0 ? Float(0) : frames[frame]
-                    precondition(output[2 * index] == expected && output[2 * index + 1] == -expected)
-                }
-                // The production supervisor releases the tap on this transition.
-                if stallWorker && pipeline.status.missedPlaybackDeadline.load(ordering: .relaxed) {
-                    precondition(block >= 45)
-                    break
-                }
+                precondition(pipeline.status.missedPlaybackDeadline.load(ordering: .relaxed) == stallWorker)
+                print(Int(sampleRate), outputChannels, "output channels;",
+                      stallWorker ? "worker stall kept the raw timeline" : "ring wrap preserved every frame")
             }
-            precondition(pipeline.status.missedPlaybackDeadline.load(ordering: .relaxed) == stallWorker)
-            print(Int(sampleRate), stallWorker ? "worker stall kept the raw timeline" : "ring wrap preserved every frame")
+        }
+    }
+
+    private static func render(
+        _ pipeline: InterfaceAudioPipeline, input: inout [Float], output: inout [Float], channels: Int
+    ) {
+        input.withUnsafeMutableBytes { source in
+            output.withUnsafeMutableBytes { destination in
+                var input = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
+                    mNumberChannels: 2, mDataByteSize: UInt32(source.count), mData: source.baseAddress
+                ))
+                var output = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
+                    mNumberChannels: UInt32(channels), mDataByteSize: UInt32(destination.count), mData: destination.baseAddress
+                ))
+                pipeline.render(input: &input, output: &output)
+            }
         }
     }
 
