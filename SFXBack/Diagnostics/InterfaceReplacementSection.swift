@@ -5,6 +5,7 @@ struct InterfaceReplacementSection: View {
     let packURL: URL?
     let choosePack: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showingScenes = false
 
     var body: some View {
@@ -41,9 +42,17 @@ struct InterfaceReplacementSection: View {
                     }
                     Spacer()
                     Button {
-                        showingScenes.toggle()
+                        withAnimation(reduceMotion ? nil : .smooth(duration: 0.34)) {
+                            showingScenes.toggle()
+                        }
                     } label: {
-                        Label("支持的场景", systemImage: showingScenes ? "chevron.up" : "chevron.down")
+                        Label {
+                            Text("支持的场景")
+                        } icon: {
+                            Image(systemName: "chevron.down")
+                                .rotationEffect(.degrees(showingScenes ? 180 : 0))
+                                .accessibilityHidden(true)
+                        }
                     }
                     .buttonStyle(.borderless)
                     .accessibilityValue(showingScenes ? "已展开" : "已收起")
@@ -61,6 +70,7 @@ struct InterfaceReplacementSection: View {
                     .font(.body)
                     .padding(12)
                     .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                    .transition(.opacity.combined(with: .offset(y: -6)))
                 }
             }
             if let error = model.replacementErrorMessage {
