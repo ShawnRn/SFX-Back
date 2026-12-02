@@ -2,8 +2,26 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct SoundWorkspace: View {
-    private enum Page {
+    private enum Page: CaseIterable, Identifiable {
         case overview, library, advanced
+
+        var id: Self { self }
+
+        var title: LocalizedStringKey {
+            switch self {
+            case .overview: "概览"
+            case .library: "音效库"
+            case .advanced: "高级工具"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .overview: "waveform"
+            case .library: "music.note.list"
+            case .advanced: "slider.horizontal.3"
+            }
+        }
     }
 
     let diagnostics: DiagnosticsModel
@@ -11,7 +29,7 @@ struct SoundWorkspace: View {
     let alertReplacement: AlertReplacement
     @Binding var packPath: String
 
-    @State private var page = Page.overview
+    @State private var selection: Page? = .overview
     @State private var pack: SoundPack?
     @State private var selectedPackSound: URL?
     @State private var singleSound: URL?
@@ -19,32 +37,19 @@ struct SoundWorkspace: View {
     @State private var packError: String?
 
     var body: some View {
-        VStack(spacing: 0) {
-            navigationBar
-            Divider()
-            switch page {
-            case .overview:
-                overview
-            case .library:
-                Form {
-                    SoundPreviewSection(
-                        pack: pack, alertReplacement: alertReplacement, packError: packError, choosePack: choosePack,
-                        selectedPackSound: $selectedPackSound, singleSound: $singleSound
-                    )
-                }
-                .formStyle(.grouped)
-            case .advanced:
-                Form {
-                    FileMoveSection(model: fileMoves, diagnostics: diagnostics, packPath: packPath)
-                    DiagnosticsSection(model: diagnostics)
-                }
-                .formStyle(.grouped)
-                .onDisappear {
-                    if !diagnostics.isReplacing { diagnostics.stop() }
-                }
+        let page = selection ?? .overview
+        NavigationSplitView {
+            List(Page.allCases, selection: $selection) { item in
+                Label(item.title, systemImage: item.symbol)
+                    .tag(item)
             }
+            .listStyle(.sidebar)
+            .navigationSplitViewColumnWidth(min: 145, ideal: 164, max: 205)
+        } detail: {
+            pageContent(page)
+                .navigationTitle(page.title)
         }
-        .ignoresSafeArea(.container, edges: .top)
+        .navigationSplitViewStyle(.balanced)
         .fileImporter(isPresented: $showingPackPicker, allowedContentTypes: [.folder]) { result in
             do {
                 let folder = try result.get()
@@ -66,66 +71,52 @@ struct SoundWorkspace: View {
         }
     }
 
-    private var navigationBar: some View {
-        HStack(spacing: 0) {
-            ViewThatFits(in: .horizontal) {
-                Text("SFX Back")
-                    .font(.headline)
-                    .foregroundStyle(.secondary)
-                    .fixedSize()
-                Color.clear
+    @ViewBuilder
+    private func pageContent(_ page: Page) -> some View {
+        switch page {
+        case .overview:
+            overview
+        case .library:
+            Form {
+                SoundPreviewSection(
+                    pack: pack, alertReplacement: alertReplacement, packError: packError, choosePack: choosePack,
+                    selectedPackSound: $selectedPackSound, singleSound: $singleSound
+                )
             }
-            .padding(.leading, 84)
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            .accessibilityHidden(true)
-
-            Picker("页面", selection: $page) {
-                Text("概览").tag(Page.overview)
-                Text("音效库").tag(Page.library)
-                Text("高级工具").tag(Page.advanced)
+            .formStyle(.grouped)
+        case .advanced:
+            Form {
+                FileMoveSection(model: fileMoves, diagnostics: diagnostics, packPath: packPath)
+                DiagnosticsSection(model: diagnostics)
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .accessibilityLabel("页面")
-            .controlSize(.large)
-            .fixedSize()
-
-            Color.clear
-                .frame(minWidth: 0, maxWidth: .infinity)
-                .accessibilityHidden(true)
-        }
-        .frame(height: 32)
-        .padding(.bottom, 10)
-        .background {
-            Rectangle()
-                .fill(.background)
-                .gesture(WindowDragGesture())
+            .formStyle(.grouped)
+            .onDisappear {
+                if !diagnostics.isReplacing {
+                    diagnostics.stop()
+                }
+            }
         }
     }
 
     private var overview: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                HStack(spacing: 14) {
-                    Image(systemName: "waveform")
-                        .font(.title)
-                        .foregroundStyle(Color.accentColor)
-                        .frame(width: 52, height: 52)
-                        .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 13))
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("经典系统音效")
-                            .font(.largeTitle.bold())
-                            .accessibilityAddTraits(.isHeader)
-                        Text("为访达文件操作、截屏和废纸篓等场景换回经典声音。")
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("经典系统音效")
+                        .font(.title2.bold())
+                        .accessibilityAddTraits(.isHeader)
+                    Text("换回访达、截屏和废纸篓等场景的经典声音。")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 InterfaceReplacementSection(model: diagnostics, packURL: pack?.folder, choosePack: choosePack)
 
-                VStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("声音设置")
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
                     HStack(spacing: 12) {
                         Image(systemName: "folder")
                             .font(.title3)
@@ -146,7 +137,7 @@ struct SoundWorkspace: View {
                         if pack != nil {
                             Button("更换…", action: choosePack)
                                 .accessibilityLabel("更换音效包")
-                            Button("试听") { page = .library }
+                            Button("试听") { selection = .library }
                                 .accessibilityLabel("试听音效包")
                         }
                     }
@@ -172,13 +163,12 @@ struct SoundWorkspace: View {
                             }
                         }
                         Spacer(minLength: 12)
-                        Button("管理") { page = .library }
+                        Button("管理") { selection = .library }
                             .accessibilityLabel("管理系统提示音")
                     }
                 }
-                .padding(.horizontal, 4)
             }
-            .padding(.horizontal, 28)
+            .padding(.horizontal, 24)
             .padding(.vertical, 24)
             .frame(maxWidth: 700)
             .frame(maxWidth: .infinity)

@@ -15,7 +15,7 @@ struct SFXBackApp: App {
                 diagnostics: diagnostics, fileMoves: fileMoves, alertReplacement: alertReplacement,
                 packPath: $soundPackPath
             )
-            .frame(minWidth: 500, minHeight: 365)
+            .frame(minWidth: 620, minHeight: 420)
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 alertReplacement.refresh()
             }
@@ -25,8 +25,7 @@ struct SFXBackApp: App {
                 }
             }
         }
-        .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 640, height: 465)
+        .defaultSize(width: 720, height: 480)
 
         MenuBarExtra("SFX Back", systemImage: diagnostics.isMonitoring ? "waveform.circle.fill" : "waveform") {
             Button("打开 SFX Back") {
