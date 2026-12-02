@@ -6,3 +6,4 @@ xcuserdata/
 *.xcuserstate
 LocalSoundPacks/
 /Config/Signing.local.xcconfig
+/dist/
