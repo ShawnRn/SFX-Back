@@ -193,7 +193,12 @@ struct TapStatistics: Sendable {
     let outputDevice: AudioObjectID?
 }
 
-actor ProcessTapWorker {
+protocol ProcessTapSession: Actor {
+    func start(process: AudioProcess, replacementPack: URL?) async throws -> TapStatistics
+    func stop()
+}
+
+actor ProcessTapWorker: ProcessTapSession {
     // Core Audio can wait for a system authorization or a process to emit audio.
     private let queue = DispatchSerialQueue(label: "com.shawnrain.sfxback.process-tap")
     nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }

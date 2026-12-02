@@ -18,7 +18,10 @@ struct InterfaceReplacementSection: View {
                 .disabled(packPath.isEmpty || model.isBusy)
             }
 
-            if model.isStarting && model.isReplacing {
+            if model.isReconnecting {
+                Text("正在等待兼容的系统音效输出。系统原声照常播放。")
+                    .foregroundStyle(.secondary)
+            } else if model.isStarting && model.isReplacing {
                 Text("正在连接系统音效输出。")
                     .foregroundStyle(.secondary)
             }

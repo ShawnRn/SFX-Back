@@ -5,12 +5,41 @@ import OSLog
 @MainActor
 @Observable
 final class DiagnosticsModel {
+    struct OutputRoute: Equatable {
+        let id: AudioProcess.ID
+        let rate: Double
+    }
+
+    struct HardwareProbe {
+        let processes: () throws -> [AudioProcess]
+        let processID: (AudioProcess.ID) throws -> Int32
+        let output: (_ compatibleOnly: Bool) throws -> OutputRoute
+
+        @MainActor static let live = Self(
+            processes: AudioProcess.list, processID: AudioProcess.processID,
+            output: { compatibleOnly in
+                let id = try compatibleOnly ? SystemSoundOutput().id : SystemSoundOutput.currentID()
+                return OutputRoute(id: id, rate: try SystemSoundOutput.sampleRate(of: id))
+            }
+        )
+    }
+
+    private struct RecoveryCandidate: Equatable {
+        let output: OutputRoute
+        let process: AudioProcess
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.output == rhs.output && lhs.process.id == rhs.process.id && lhs.process.pid == rhs.process.pid
+        }
+    }
+
     private enum State {
-        case idle, starting, canceling, monitoring(TapStatistics), stopping
+        case idle, starting, reconnecting, canceling, monitoring(TapStatistics), stopping
     }
 
     private let logger = Logger(subsystem: "com.shawnrain.sfxback", category: "InterfaceSounds")
-    private let worker = ProcessTapWorker()
+    private let worker: any ProcessTapSession
+    private let hardware: HardwareProbe
     private var state = State.idle
     @ObservationIgnored private var startupTask: Task<Void, Never>?
     @ObservationIgnored private var supervision: Task<Void, Never>?
@@ -19,6 +48,11 @@ final class DiagnosticsModel {
     private(set) var errorMessage: String?
     var selectedProcessID: AudioProcess.ID?
 
+    init(worker: any ProcessTapSession = ProcessTapWorker(), hardware: HardwareProbe = .live) {
+        self.worker = worker
+        self.hardware = hardware
+    }
+
     var isBusy: Bool {
         if case .idle = state { return false }
         return true
@@ -26,13 +60,18 @@ final class DiagnosticsModel {
 
     var isMonitoring: Bool {
         switch state {
-        case .starting, .monitoring: true
+        case .starting, .reconnecting, .monitoring: true
         case .idle, .canceling, .stopping: false
         }
     }
 
     var isStarting: Bool {
         if case .starting = state { return true }
+        return false
+    }
+
+    var isReconnecting: Bool {
+        if case .reconnecting = state { return true }
         return false
     }
 
@@ -45,7 +84,7 @@ final class DiagnosticsModel {
         guard !isBusy else { return }
         do {
             let previous = processes.first { $0.id == selectedProcessID }
-            processes = try AudioProcess.list()
+            processes = try hardware.processes()
             selectedProcessID = processes.first { $0.id == previous?.id && $0.pid == previous?.pid }?.id
                 ?? processes.first { $0.name == "systemsoundserverd" }?.id
             errorMessage = nil
@@ -89,8 +128,11 @@ final class DiagnosticsModel {
                     isReplacing = false
                 } else {
                     state = .monitoring(statistics)
-                    if let status = statistics.replacement, let output = statistics.outputDevice {
-                        watchReplacement(status: status, output: output, rate: statistics.sampleRate, process: process)
+                    if let status = statistics.replacement, let output = statistics.outputDevice, let replacementPack {
+                        watchReplacement(
+                            status: status, output: OutputRoute(id: output, rate: statistics.sampleRate),
+                            process: process, pack: replacementPack
+                        )
                     }
                 }
             } catch {
@@ -103,7 +145,9 @@ final class DiagnosticsModel {
         }
     }
 
-    private func watchReplacement(status: InterfaceSoundRouter.Status, output: AudioProcess.ID, rate: Double, process: AudioProcess) {
+    private func watchReplacement(
+        status: InterfaceSoundRouter.Status, output: OutputRoute, process: AudioProcess, pack: URL
+    ) {
         supervision = Task {
             var lastFrames: UInt64 = 0
             var idleTicks = 0
@@ -111,6 +155,7 @@ final class DiagnosticsModel {
             var loggedDiscontinuities: UInt64 = 0
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+                guard !Task.isCancelled else { return }
                 let frames = status.renderedFrames.load(ordering: .relaxed)
                 idleTicks = frames == lastFrames ? idleTicks + 1 : 0
                 lastFrames = frames
@@ -130,6 +175,13 @@ final class DiagnosticsModel {
                     }
                     loggedCount = count
                 }
+                let current = try? hardware.output(false)
+                if current?.id != output.id
+                    || current.map({ abs($0.rate - output.rate) < 0.5 }) != true
+                    || (try? hardware.processID(process.id)) != process.pid {
+                    reconnect(pack: pack)
+                    return
+                }
                 if status.missedPlaybackDeadline.load(ordering: .relaxed) {
                     let missing = status.framesMissingAtDeadline.load(ordering: .relaxed)
                     logger.error("Interface DSP missed a playback deadline (\(missing) frames); routing original audio")
@@ -137,11 +189,7 @@ final class DiagnosticsModel {
                     stop()
                     return
                 }
-                if status.incompatibleBuffers.load(ordering: .relaxed)
-                    || (try? SystemSoundOutput.currentID()) != output
-                    || (try? SystemSoundOutput.sampleRate(of: output)).map({ abs($0 - rate) < 0.5 }) != true
-                    || (try? AudioProcess.processID(for: process.id)) != process.pid
-                    || idleTicks >= 6 {
+                if status.incompatibleBuffers.load(ordering: .relaxed) || idleTicks >= 6 {
                     errorMessage = "系统音效线路已变化或回放中断，已恢复系统原声。"
                     stop()
                     return
@@ -150,9 +198,47 @@ final class DiagnosticsModel {
         }
     }
 
+    private func reconnect(pack: URL) {
+        supervision = nil
+        state = .reconnecting
+        logger.notice("System audio route changed; releasing the previous tap before reconnecting")
+        startupTask = Task {
+            await worker.stop()
+            do {
+                let candidate = try await waitForOutput()
+                try Task.checkCancellation()
+                startupTask = nil
+                state = .idle
+                selectedProcessID = candidate.process.id
+                start(process: candidate.process, replacementPack: pack)
+            } catch {
+                startupTask = nil
+                state = .idle
+                isReplacing = false
+            }
+        }
+    }
+
+    private func waitForOutput() async throws -> RecoveryCandidate {
+        var previous: RecoveryCandidate?
+        while true {
+            try Task.checkCancellation()
+            if let route = try? hardware.output(true),
+               (8_000 ... 192_000).contains(route.rate),
+               let process = (try? hardware.processes())?.first(where: { $0.name == "systemsoundserverd" }) {
+                let candidate = RecoveryCandidate(output: route, process: process)
+                if candidate == previous { return candidate }
+                previous = candidate
+            } else {
+                previous = nil
+            }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+    }
+
     func stop() {
         switch state {
-        case .starting:
+        case .starting, .reconnecting:
             state = .canceling
             startupTask?.cancel()
         case .monitoring:
