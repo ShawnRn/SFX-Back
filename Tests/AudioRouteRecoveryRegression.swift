@@ -17,7 +17,8 @@ struct AudioRouteRecoveryRegression {
             .init(pid: 10, device: 100, rate: 48_000),
             .init(pid: 20, device: 200, rate: 44_100),
             .init(pid: 20, device: 200, rate: 48_000),
-            .init(pid: 30, device: 200, rate: 48_000)
+            .init(pid: 30, device: 200, rate: 48_000),
+            .init(pid: 30, device: 200, rate: 48_000, map: StereoOutputMap(channelCount: 6, preferred: (5, 2)))
         ])
         let model = DiagnosticsModel(worker: worker, hardware: hardware.probe)
         model.startReplacement(pack: pack)
@@ -46,12 +47,18 @@ struct AudioRouteRecoveryRegression {
         let processRebind = await worker.actions()
         precondition(processRebind == rateRebind + [.stop, .start(30, pack)])
 
+        let newPair = StereoOutputMap(channelCount: 6, preferred: (5, 2))
+        hardware.output.map = newPair
+        try await eventually { model.statistics?.outputMap == newPair && model.statistics != nil }
+        let pairRebind = await worker.actions()
+        precondition(pairRebind == processRebind + [.stop, .start(30, pack)])
+
         // A DSP fault on an unchanged route must release native audio and stop.
         model.statistics?.replacement?.missedPlaybackDeadline.store(true, ordering: .relaxed)
         try await eventually { !model.isBusy && model.errorMessage != nil }
         let stopped = await worker.actions()
-        precondition(stopped == processRebind + [.stop])
-        print("Device, sample rate and process changes reconnect in order; DSP fault stops replacement.")
+        precondition(stopped == pairRebind + [.stop])
+        print("Device, sample rate, process and stereo selection reconnect in order; DSP faults stop replacement.")
     }
 
     @MainActor
@@ -110,6 +117,7 @@ struct AudioRouteRecoveryRegression {
             let pid: Int32
             let device: AudioProcess.ID
             let rate: Double
+            var map: StereoOutputMap? = nil
         }
 
         enum Action: Equatable {
@@ -137,7 +145,7 @@ struct AudioRouteRecoveryRegression {
             status.renderedFrames.store(512, ordering: .relaxed)
             return TapStatistics(
                 meter: PeakMeter(), sampleRate: request.rate, channelCount: 2,
-                replacement: status, outputDevice: request.device
+                replacement: status, outputDevice: request.device, outputMap: request.map
             )
         }
 

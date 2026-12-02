@@ -8,6 +8,7 @@ final class DiagnosticsModel {
     struct OutputRoute: Equatable {
         let id: AudioProcess.ID
         let rate: Double
+        var map: StereoOutputMap? = nil
     }
 
     struct HardwareProbe {
@@ -18,8 +19,17 @@ final class DiagnosticsModel {
         @MainActor static let live = Self(
             processes: AudioProcess.list, processID: AudioProcess.processID,
             output: { compatibleOnly in
-                let id = try compatibleOnly ? SystemSoundOutput().id : SystemSoundOutput.currentID()
-                return OutputRoute(id: id, rate: try SystemSoundOutput.sampleRate(of: id))
+                if compatibleOnly {
+                    let output = try SystemSoundOutput()
+                    return OutputRoute(
+                        id: output.id, rate: try SystemSoundOutput.sampleRate(of: output.id), map: output.channelMap
+                    )
+                }
+                let id = try SystemSoundOutput.currentID()
+                return OutputRoute(
+                    id: id, rate: try SystemSoundOutput.sampleRate(of: id),
+                    map: try? SystemSoundOutput.stereoMap(of: id)
+                )
             }
         )
     }
@@ -130,7 +140,7 @@ final class DiagnosticsModel {
                     state = .monitoring(statistics)
                     if let status = statistics.replacement, let output = statistics.outputDevice, let replacementPack {
                         watchReplacement(
-                            status: status, output: OutputRoute(id: output, rate: statistics.sampleRate),
+                            status: status, output: OutputRoute(id: output, rate: statistics.sampleRate, map: statistics.outputMap),
                             process: process, pack: replacementPack
                         )
                     }
@@ -177,6 +187,7 @@ final class DiagnosticsModel {
                 }
                 let current = try? hardware.output(false)
                 if current?.id != output.id
+                    || current?.map != output.map
                     || current.map({ abs($0.rate - output.rate) < 0.5 }) != true
                     || (try? hardware.processID(process.id)) != process.pid {
                     reconnect(pack: pack)

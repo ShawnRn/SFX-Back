@@ -63,6 +63,8 @@ struct InterfaceAudioRegression {
             testRecognizedOnset(rules: rules, sampleRate: rate)
             try testSiriSamples(rules: rules, sampleRate: rate)
             testPipeline(rules: rules, sampleRate: rate)
+            testMultichannelOutput(rules: rules, sampleRate: rate, stallWorker: false)
+            testMultichannelOutput(rules: rules, sampleRate: rate, stallWorker: true)
         }
     }
 
@@ -234,7 +236,7 @@ struct InterfaceAudioRegression {
             for stallWorker in [false, true] {
                 let pipeline = InterfaceAudioPipeline(
                     router: InterfaceSoundRouter(rules: rules), sampleRate: sampleRate,
-                    bufferFrames: blockSize, outputChannels: outputChannels
+                    bufferFrames: blockSize, outputMap: StereoOutputMap(channelCount: outputChannels)!
                 )
                 var input = Array(repeating: Float(0.1), count: 2 * blockSize)
                 var output = Array(repeating: Float(0), count: outputChannels * blockSize)
@@ -279,6 +281,82 @@ struct InterfaceAudioRegression {
                       stallWorker ? "worker stall kept the raw timeline" : "ring wrap preserved every frame")
             }
         }
+    }
+
+    private static func testMultichannelOutput(
+        rules: InterfaceSoundRules, sampleRate: Double, stallWorker: Bool
+    ) {
+        precondition(StereoOutputMap(channelCount: 6) == nil)
+        precondition(StereoOutputMap(channelCount: 6, preferred: (0, 3)) == nil)
+        precondition(StereoOutputMap(channelCount: 6, preferred: (3, 3)) == nil)
+        precondition(StereoOutputMap(channelCount: 6, preferred: (3, 7)) == nil)
+
+        let blockSize = 512
+        let map = StereoOutputMap(channelCount: 6, preferred: (5, 2))!
+        let pipeline = InterfaceAudioPipeline(
+            router: InterfaceSoundRouter(rules: rules), sampleRate: sampleRate,
+            bufferFrames: blockSize, outputMap: map, outputBufferLayout: [2, 4]
+        )
+        var input = Array(repeating: Float(0), count: 2 * blockSize)
+        var incorrect = Array(repeating: Float(0), count: 6 * blockSize)
+        // The total channel count matches, but not the configured buffer order.
+        render(pipeline, input: &input, output: &incorrect, channels: 6)
+        precondition(!pipeline.isOutputReady)
+
+        let outputBuffers = AudioBufferList.allocate(maximumBuffers: 2)
+        defer { outputBuffers.unsafeMutablePointer.deallocate() }
+        outputBuffers.unsafeMutablePointer.pointee.mNumberBuffers = 2
+        var first = Array(repeating: Float(0), count: 2 * blockSize)
+        var second = Array(repeating: Float(0), count: 4 * blockSize)
+        let samples = (0 ..< 40 * blockSize).map { index in Float(sin(Double(index) * 0.076)) * 0.018 }
+
+        for block in 0 ..< 40 {
+            for index in 0 ..< blockSize {
+                let frame = samples[block * blockSize + index]
+                input[2 * index] = frame
+                input[2 * index + 1] = -frame * 0.5
+                first[2 * index] = 0
+                first[2 * index + 1] = 0
+                for channel in 0 ..< 4 {
+                    second[4 * index + channel] = 0
+                }
+            }
+            input.withUnsafeMutableBytes { source in
+                first.withUnsafeMutableBytes { destination1 in
+                    second.withUnsafeMutableBytes { destination2 in
+                        var input = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
+                            mNumberChannels: 2, mDataByteSize: UInt32(source.count), mData: source.baseAddress
+                        ))
+                        outputBuffers[0] = AudioBuffer(
+                            mNumberChannels: 2, mDataByteSize: UInt32(destination1.count), mData: destination1.baseAddress
+                        )
+                        outputBuffers[1] = AudioBuffer(
+                            mNumberChannels: 4, mDataByteSize: UInt32(destination2.count), mData: destination2.baseAddress
+                        )
+                        pipeline.render(input: &input, output: outputBuffers.unsafeMutablePointer)
+                    }
+                }
+            }
+            if block == 0 {
+                precondition(pipeline.isOutputReady)
+                precondition(first.allSatisfy { $0 == 0 } && second.allSatisfy { $0 == 0 })
+                pipeline.activate()
+                continue
+            }
+            if !stallWorker || block < 20 {
+                pipeline.processAvailable()
+            }
+            for index in 0 ..< blockSize {
+                let frame = block * blockSize + index - pipeline.latencyFrames
+                let expected = frame < blockSize ? Float(0) : samples[frame]
+                precondition(first[2 * index] == 0 && first[2 * index + 1] == -expected * 0.5)
+                precondition(second[4 * index] == 0 && second[4 * index + 1] == 0)
+                precondition(second[4 * index + 2] == expected && second[4 * index + 3] == 0)
+            }
+        }
+        precondition(pipeline.status.missedPlaybackDeadline.load(ordering: .relaxed) == stallWorker)
+        print(Int(sampleRate), stallWorker ? "multi-stream raw fallback" : "multi-stream output",
+              "only wrote preferred channels 5 and 2")
     }
 
     private static func render(

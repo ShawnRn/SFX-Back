@@ -2,6 +2,33 @@ import CoreAudio
 import Dispatch
 import Synchronization
 
+struct StereoOutputMap: Equatable, Sendable {
+    let channelCount: Int
+    let left: Int
+    let right: Int
+
+    init?(channelCount: Int, preferred: (UInt32, UInt32)? = nil) {
+        guard channelCount > 0 else { return nil }
+        if channelCount == 1 {
+            left = 0
+            right = 0
+        } else if let preferred {
+            let l = Int(preferred.0) - 1
+            let r = Int(preferred.1) - 1
+            guard (0 ..< channelCount).contains(l), (0 ..< channelCount).contains(r), l != r else { return nil }
+            left = l
+            right = r
+        } else {
+            guard channelCount == 2 else { return nil }
+            left = 0
+            right = 1
+        }
+        self.channelCount = channelCount
+    }
+
+    static let stereo = StereoOutputMap(channelCount: 2)!
+}
+
 /// Core Audio and the processing queue each have one producer/consumer role.
 /// The release/acquire cursor pairs publish initialized frames; a writer checks
 /// the other cursor before reusing ring storage. HAL owns the fallback state.
@@ -11,7 +38,8 @@ final class InterfaceAudioPipeline: @unchecked Sendable {
     private static let capacity = 1 << 16
     private let router: InterfaceSoundRouter
     private let lookAhead: Int
-    private let outputChannels: Int
+    private let outputMap: StereoOutputMap
+    private let outputBufferLayout: [Int]?
     private let outputReady = Atomic<Bool>(false)
     private let activated = Atomic<Bool>(false)
     private let raw: UnsafeMutablePointer<Frame>
@@ -26,10 +54,14 @@ final class InterfaceAudioPipeline: @unchecked Sendable {
     let latencyFrames: Int
     let status: InterfaceSoundRouter.Status
 
-    init(router: InterfaceSoundRouter, sampleRate: Double, bufferFrames: Int, outputChannels: Int) {
+    init(
+        router: InterfaceSoundRouter, sampleRate: Double, bufferFrames: Int,
+        outputMap: StereoOutputMap, outputBufferLayout: [Int]? = nil
+    ) {
         self.router = router
         lookAhead = router.lookAhead
-        self.outputChannels = outputChannels
+        self.outputMap = outputMap
+        self.outputBufferLayout = outputBufferLayout
         status = router.status
         latencyFrames = router.lookAhead + max(Int(sampleRate * 0.065), bufferFrames * 3)
         raw = .allocate(capacity: Self.capacity)
@@ -78,13 +110,13 @@ final class InterfaceAudioPipeline: @unchecked Sendable {
         let input = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
         let output = UnsafeMutableAudioBufferListPointer(output)
         let isActive = activated.load(ordering: .acquiring)
-        guard let source = DeviceIO(input, allowMono: false),
-              let destination = DeviceIO(output, allowMono: outputChannels == 1),
+        guard let source = DeviceIO(input, map: .stereo, layout: nil),
+              let destination = DeviceIO(output, map: outputMap, layout: outputBufferLayout),
               source.count > 0, destination.count > 0 else {
             if isActive { status.incompatibleBuffers.store(true, ordering: .relaxed) }
             return
         }
-        guard source.count == destination.count, destination.channels == outputChannels else {
+        guard source.count == destination.count else {
             if isActive {
                 status.incompatibleBuffers.store(true, ordering: .relaxed)
                 copyDirectly(source, to: destination)
@@ -159,46 +191,64 @@ final class InterfaceAudioPipeline: @unchecked Sendable {
     }
 
     private struct DeviceIO {
-        let left: UnsafeMutablePointer<Float>
-        let right: UnsafeMutablePointer<Float>
-        let stride: Int
-        let count: Int
-        let channels: Int
+        private struct Channel {
+            let pointer: UnsafeMutablePointer<Float>
+            let stride: Int
+            let count: Int
 
-        init?(_ buffers: UnsafeMutableAudioBufferListPointer, allowMono: Bool) {
-            if allowMono, buffers.count == 1, buffers[0].mNumberChannels == 1, let data = buffers[0].mData {
-                left = data.assumingMemoryBound(to: Float.self)
-                right = left
-                stride = 1
-                count = Int(buffers[0].mDataByteSize) / MemoryLayout<Float>.stride
-                channels = 1
-            } else if buffers.count == 1, buffers[0].mNumberChannels == 2, let data = buffers[0].mData {
-                left = data.assumingMemoryBound(to: Float.self)
-                right = left + 1
-                stride = 2
-                count = Int(buffers[0].mDataByteSize) / (2 * MemoryLayout<Float>.stride)
-                channels = 2
-            } else if buffers.count == 2, buffers[0].mNumberChannels == 1, buffers[1].mNumberChannels == 1,
-                      buffers[0].mDataByteSize == buffers[1].mDataByteSize,
-                      let leftData = buffers[0].mData, let rightData = buffers[1].mData {
-                left = leftData.assumingMemoryBound(to: Float.self)
-                right = rightData.assumingMemoryBound(to: Float.self)
-                stride = 1
-                count = Int(buffers[0].mDataByteSize) / MemoryLayout<Float>.stride
-                channels = 2
-            } else { return nil }
+            func read(_ index: Int) -> Float { pointer[index * stride] }
+            func write(_ sample: Float, _ index: Int) { pointer[index * stride] = sample }
+        }
+
+        private let left: Channel
+        private let right: Channel
+        private let mono: Bool
+        var count: Int { left.count }
+
+        init?(_ buffers: UnsafeMutableAudioBufferListPointer, map: StereoOutputMap, layout: [Int]?) {
+            if let layout, buffers.count != layout.count { return nil }
+            var first = 0
+            var left: Channel?
+            var right: Channel?
+            for index in buffers.indices {
+                let buffer = buffers[index]
+                let channels = Int(buffer.mNumberChannels)
+                guard channels > 0, layout.map({ $0[index] == channels }) ?? true else { return nil }
+                let end = first + channels
+                let hasLeft = (first ..< end).contains(map.left)
+                let hasRight = (first ..< end).contains(map.right)
+                if hasLeft || hasRight {
+                    guard let data = buffer.mData else { return nil }
+                    let frameBytes = channels * MemoryLayout<Float>.stride
+                    let bytes = Int(buffer.mDataByteSize)
+                    guard bytes.isMultiple(of: frameBytes) else { return nil }
+                    let samples = data.assumingMemoryBound(to: Float.self)
+                    let count = bytes / frameBytes
+                    if hasLeft {
+                        left = Channel(pointer: samples + (map.left - first), stride: channels, count: count)
+                    }
+                    if hasRight {
+                        right = Channel(pointer: samples + (map.right - first), stride: channels, count: count)
+                    }
+                }
+                first = end
+            }
+            guard first == map.channelCount, let left, let right, left.count == right.count else { return nil }
+            self.left = left
+            self.right = right
+            mono = map.channelCount == 1
         }
 
         func read(_ index: Int) -> Frame {
-            Frame(left: left[index * stride], right: right[index * stride])
+            Frame(left: left.read(index), right: right.read(index))
         }
 
         func write(_ frame: Frame, at index: Int) {
-            if channels == 1 {
-                left[index] = frame.left * 0.5 + frame.right * 0.5
+            if mono {
+                left.write(frame.left * 0.5 + frame.right * 0.5, index)
             } else {
-                left[index * stride] = frame.left
-                right[index * stride] = frame.right
+                left.write(frame.left, index)
+                right.write(frame.right, index)
             }
         }
     }

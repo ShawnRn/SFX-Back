@@ -8,6 +8,7 @@ final class ProcessTap {
 
     private(set) var replacement: InterfaceSoundRouter.Status?
     private(set) var outputDevice: AudioObjectID?
+    private(set) var outputMap: StereoOutputMap?
 
     private var tapID = AudioObjectID(kAudioObjectUnknown)
     private var deviceID = AudioObjectID(kAudioObjectUnknown)
@@ -37,6 +38,7 @@ final class ProcessTap {
 
         let output = try replacementPack.map { _ in try SystemSoundOutput() }
         outputDevice = output?.id
+        outputMap = output?.channelMap
         let description = CATapDescription(stereoMixdownOfProcesses: [process.id])
         description.name = output == nil ? "SFX Back Diagnostics" : "SFX Back Interface Sounds"
         description.isPrivate = true
@@ -97,11 +99,11 @@ final class ProcessTap {
 
         let pipeline: InterfaceAudioPipeline?
         if let output, let router {
-            try SystemSoundOutput.validateAggregate(deviceID, rate: format.mSampleRate, outputChannels: output.channels)
+            let buffers = try SystemSoundOutput.validateAggregate(deviceID, rate: format.mSampleRate, map: output.channelMap)
             let route = InterfaceAudioPipeline(
                 router: router, sampleRate: format.mSampleRate,
                 bufferFrames: try SystemSoundOutput.bufferFrameCount(of: deviceID),
-                outputChannels: output.channels
+                outputMap: output.channelMap, outputBufferLayout: buffers
             )
             pendingReplacement = (description, route)
             pipeline = route
@@ -191,6 +193,7 @@ struct TapStatistics: Sendable {
     let channelCount: UInt32
     let replacement: InterfaceSoundRouter.Status?
     let outputDevice: AudioObjectID?
+    var outputMap: StereoOutputMap? = nil
 }
 
 protocol ProcessTapSession: Actor {
@@ -219,7 +222,7 @@ actor ProcessTapWorker: ProcessTapSession {
             meter: tap.meter,
             sampleRate: tap.format.mSampleRate,
             channelCount: tap.format.mChannelsPerFrame,
-            replacement: tap.replacement, outputDevice: tap.outputDevice
+            replacement: tap.replacement, outputDevice: tap.outputDevice, outputMap: tap.outputMap
         )
     }
 
