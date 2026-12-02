@@ -37,6 +37,10 @@ struct DiagnosticsSection: View {
             if let statistics = model.statistics, !model.isReplacing {
                 TapReadings(statistics: statistics)
             }
+            if let error = model.diagnosticErrorMessage {
+                Label(error, systemImage: "exclamationmark.circle")
+                    .foregroundStyle(.secondary)
+            }
         } header: {
             Text("系统音频诊断")
         } footer: {

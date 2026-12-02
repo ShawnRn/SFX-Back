@@ -4,104 +4,87 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct SoundPreviewSection: View {
+    let pack: SoundPack?
     let alertReplacement: AlertReplacement
+    let packError: String?
+    let choosePack: () -> Void
+    @Binding var selectedPackSound: URL?
+    @Binding var singleSound: URL?
 
-    private enum ImportMode {
-        case audio, folder
-
-        var type: UTType { self == .audio ? .audio : .folder }
-    }
-
-    @AppStorage("soundPackPath") private var savedPackPath = ""
     @State private var showingImporter = false
-    @State private var importMode = ImportMode.audio
-    @State private var pack: SoundPack?
-    @State private var selectedPackSound: URL?
-    @State private var singleSound: URL?
     @State private var player: AVAudioPlayer?
     @State private var message: String?
 
     private var selection: URL? {
-        selectedPackSound ?? singleSound
+        singleSound ?? selectedPackSound
     }
 
     var body: some View {
-        Section("本地音效") {
-            HStack {
-                Button("选择音效包…") {
-                    importMode = .folder
-                    showingImporter = true
+        Group {
+            Section("试听") {
+                LabeledContent("音效包") {
+                    if let pack {
+                        Text(pack.folder.lastPathComponent).foregroundStyle(.secondary)
+                    }
+                    Button(pack == nil ? "选择…" : "更换…", action: choosePack)
+                        .accessibilityLabel(pack == nil ? "选择音效包" : "更换音效包")
                 }
-                Button("选择单个音效…") {
-                    importMode = .audio
-                    showingImporter = true
+                if let packError {
+                    Label(packError, systemImage: "exclamationmark.circle").foregroundStyle(.secondary)
                 }
-            }
-            if let pack {
-                LabeledContent("音效包", value: pack.folder.lastPathComponent)
-                Picker("音效", selection: $selectedPackSound) {
-                    Text("选择音效").tag(nil as URL?)
-                    ForEach(pack.sounds) { sound in
-                        Text(sound.relativePath).tag(Optional(sound.url))
+                if let pack {
+                    Picker("包内音效", selection: $selectedPackSound) {
+                        Text("选择音效").tag(nil as URL?)
+                        ForEach(pack.sounds) { sound in
+                            Text(sound.displayName).tag(Optional(sound.url))
+                        }
                     }
                 }
-            }
-            if let singleSound {
-                LabeledContent("文件", value: singleSound.lastPathComponent)
+                if let singleSound {
+                    LabeledContent("当前文件", value: singleSound.lastPathComponent)
+                }
+                HStack {
+                    Button("打开音频文件…") { showingImporter = true }
+                    Spacer()
+                    Button("停止") { player?.stop() }
+                        .disabled(selection == nil)
+                    Button("试听", systemImage: "play.fill") { play() }
+                        .disabled(selection == nil)
+                }
+                if let message {
+                    Text(message).foregroundStyle(.secondary)
+                }
             }
 
-            HStack {
-                Button("播放") {
-                    play()
-                }
-                .disabled(selection == nil)
-                Button("停止") {
-                    player?.stop()
-                }
-                .disabled(selection == nil)
-                if let selection, SoundPack.canInstallAsAlert(selection) {
-                    Button("设为系统提示音") {
-                        enableAlert(selection)
-                    }
-                }
-            }
-            if let activeName = alertReplacement.activeName {
-                LabeledContent("已启用系统提示音", value: activeName)
+            Section {
+                LabeledContent("当前提示音", value: alertReplacement.activeName ?? "由 macOS 设置")
                 HStack {
-                    Button("测试系统提示音") { NSSound.beep() }
-                    Button("恢复原提示音") { alertReplacement.disable() }
+                    if alertReplacement.activeName != nil {
+                        Button("试听当前提示音") { NSSound.beep() }
+                        Button("恢复原提示音") { alertReplacement.disable() }
+                    }
+                    Spacer()
+                    Button("设为系统提示音") {
+                        if let selection { enableAlert(selection) }
+                    }
+                    .disabled(selection.map { !SoundPack.canInstallAsAlert($0) } ?? true)
                 }
-            }
-            if let error = alertReplacement.errorMessage {
-                Text(error).foregroundStyle(.secondary)
-            }
-            if let message {
-                Text(message)
-                    .foregroundStyle(.secondary)
+                if let error = alertReplacement.errorMessage {
+                    Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("系统提示音")
+            } footer: {
+                Text("可将上方选中的 AIFF 音效用作 macOS 的默认提示音。")
             }
         }
-        .fileImporter(isPresented: $showingImporter, allowedContentTypes: [importMode.type]) { result in
+        .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.audio]) { result in
             do {
-                let url = try result.get()
-                switch importMode {
-                case .folder:
-                    try loadPack(url)
-                    savedPackPath = url.path(percentEncoded: false)
-                case .audio:
-                    selectedPackSound = nil
-                    singleSound = url
-                }
+                singleSound = try result.get()
+                selectedPackSound = nil
                 message = nil
             } catch {
                 message = "打开失败。\(error.localizedDescription)"
-            }
-        }
-        .task {
-            guard pack == nil, !savedPackPath.isEmpty else { return }
-            do {
-                try loadPack(URL(filePath: savedPackPath, directoryHint: .isDirectory))
-            } catch {
-                message = "无法重新打开上次的音效包，请选择文件夹。"
             }
         }
         .onChange(of: selectedPackSound) {
@@ -119,15 +102,6 @@ struct SoundPreviewSection: View {
         .onDisappear {
             player?.stop()
         }
-    }
-
-    private func loadPack(_ folder: URL) throws {
-        let accessing = folder.startAccessingSecurityScopedResource()
-        defer { if accessing { folder.stopAccessingSecurityScopedResource() } }
-        let openedPack = try SoundPack(folder: folder)
-        pack = openedPack
-        selectedPackSound = openedPack.sounds.first?.url
-        singleSound = nil
     }
 
     private func play() {

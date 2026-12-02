@@ -6,6 +6,12 @@ struct SoundPack {
         let relativePath: String
 
         var id: URL { url }
+        var displayName: String {
+            if relativePath.hasPrefix("Alerts/") {
+                return "\(url.deletingPathExtension().lastPathComponent) · 系统提示音"
+            }
+            return relativePath
+        }
     }
 
     private static let audioExtensions: Set<String> = ["aif", "aiff", "caf", "flac", "m4a", "m4r", "mp3", "wav"]

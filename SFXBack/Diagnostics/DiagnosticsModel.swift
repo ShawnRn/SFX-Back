@@ -51,6 +51,7 @@ final class DiagnosticsModel {
     private let worker: any ProcessTapSession
     private let hardware: HardwareProbe
     private var state = State.idle
+    private var reportingReplacementError = false
     private var manualStopDeadline: ContinuousClock.Instant?
     @ObservationIgnored private var startupTask: Task<Void, Never>?
     @ObservationIgnored private var supervision: Task<Void, Never>?
@@ -58,6 +59,8 @@ final class DiagnosticsModel {
     private(set) var processes: [AudioProcess] = []
     private(set) var errorMessage: String?
     var selectedProcessID: AudioProcess.ID?
+    var replacementErrorMessage: String? { reportingReplacementError ? errorMessage : nil }
+    var diagnosticErrorMessage: String? { reportingReplacementError ? nil : errorMessage }
 
     init(worker: any ProcessTapSession = ProcessTapWorker(), hardware: HardwareProbe = .live) {
         self.worker = worker
@@ -95,6 +98,7 @@ final class DiagnosticsModel {
 
     func refresh() {
         guard !isBusy else { return }
+        reportingReplacementError = false
         do {
             let previous = processes.first { $0.id == selectedProcessID }
             processes = try hardware.processes()
@@ -118,6 +122,7 @@ final class DiagnosticsModel {
     func startReplacement(pack: URL) {
         guard !isBusy else { return }
         refresh()
+        reportingReplacementError = true
         guard let process = processes.first(where: { $0.name == "systemsoundserverd" }) else {
             errorMessage = "系统音效进程尚未出现。请先触发一次系统提示音。"
             return
@@ -128,6 +133,7 @@ final class DiagnosticsModel {
 
     private func start(process: AudioProcess, replacementPack: URL?) {
         guard !isBusy else { return }
+        reportingReplacementError = replacementPack != nil
         isReplacing = replacementPack != nil
         state = .starting
         manualStopDeadline = nil

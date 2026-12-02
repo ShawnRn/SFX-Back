@@ -25,6 +25,7 @@
 		B20820B5C63D4BBF132E817F /* ProcessTap.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A4C12BE782A4727F500FBF4 /* ProcessTap.swift */; };
 		CD8F9FCACCF5F6C959B54875 /* CoreAudioStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF816A0093E9D053FC69087B /* CoreAudioStatus.swift */; };
 		FA412D923849804EBB43D32E /* SFXBackApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F73B2C8993CCDB964CEBF43A /* SFXBackApp.swift */; };
+		6AC787DC5C1742709F260B01 /* SoundWorkspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6AC787DC5C1742709F260B02 /* SoundWorkspace.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -48,6 +49,7 @@
 		D0F0ABF0C65969BEEEFED4A0 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		DF816A0093E9D053FC69087B /* CoreAudioStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreAudioStatus.swift; sourceTree = "<group>"; };
 		F73B2C8993CCDB964CEBF43A /* SFXBackApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFXBackApp.swift; sourceTree = "<group>"; };
+		6AC787DC5C1742709F260B02 /* SoundWorkspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoundWorkspace.swift; sourceTree = "<group>"; };
 		9C71E8B6371E4B4E8111BE90 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config/Signing.xcconfig; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -57,6 +59,7 @@
 			children = (
 				D0F0ABF0C65969BEEEFED4A0 /* Info.plist */,
 				F73B2C8993CCDB964CEBF43A /* SFXBackApp.swift */,
+				6AC787DC5C1742709F260B02 /* SoundWorkspace.swift */,
 				4EC6CDB9AB0ECF283F3BEF59 /* Diagnostics */,
 				328D680089CE4D8FAE440030 /* FileMoves */,
 				EE836D1C6EA5895902D8B458 /* Preview */,
@@ -192,6 +195,7 @@
 				4EEA4DCFAA07E0CC0CB4D44B /* PeakMeter.swift in Sources */,
 				B20820B5C63D4BBF132E817F /* ProcessTap.swift in Sources */,
 				FA412D923849804EBB43D32E /* SFXBackApp.swift in Sources */,
+				6AC787DC5C1742709F260B01 /* SoundWorkspace.swift in Sources */,
 				BA9183DAAE5E416585364402 /* SoundPack.swift in Sources */,
 				7D3F26C559CF4FE1A410880A /* AlertReplacement.swift in Sources */,
 				70BCB16159C53E2CDC5D9927 /* SoundPreviewSection.swift in Sources */,
