@@ -17,6 +17,12 @@ SFX Back 是一个 macOS 菜单栏 App，目标是在现代 macOS 上恢复 Big 
 
 [音源与场景清单](SOUND-SOURCES.md)说明如何找到本地音效包。[开发计划](PLAN.md)记录首版范围与验收条件。[原始调研记录](macos_app.md)记录项目背景。
 
+## 本机构建签名
+
+`Config/Signing.xcconfig` 可选载入同目录下的 `Signing.local.xcconfig`。在本机开发时，可将该本地文件中的 `CODE_SIGN_STYLE` 设为 `Manual`，将 `CODE_SIGN_IDENTITY` 设为钥匙串中有效的 Apple Development 签名标识。Git 忽略本地文件。构建保留相同的包标识及签名身份，有助于 macOS 在更新构建后识别同一个 App。
+
+常规启动不会打开音频 tap。点击启用自动替换或开始诊断时，macOS 才会核对系统音频录制授权。首次切换签名身份时，macOS 仍可能要求授权。
+
 ## 高频替换回归
 
 本地音效包就绪后，可以运行以下检查，覆盖连续重叠、前一段被截断、声音采样缓慢偏移、截图原声的衰减尾音和未识别波形的逐帧透传。

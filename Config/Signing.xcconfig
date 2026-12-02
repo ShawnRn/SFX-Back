@@ -1,0 +1,4 @@
+// Local users may opt in to a stable signing identity without sharing it in Git.
+CODE_SIGN_STYLE = Automatic
+CODE_SIGN_IDENTITY = -
+#include? "Signing.local.xcconfig"

@@ -5,3 +5,4 @@ DerivedData/
 xcuserdata/
 *.xcuserstate
 LocalSoundPacks/
+/Config/Signing.local.xcconfig
