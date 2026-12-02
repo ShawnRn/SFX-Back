@@ -61,6 +61,7 @@ struct InterfaceAudioRegression {
             testScreenshotTail(rules: rules, sampleRate: rate)
             testScreenshotLookalike(rules: rules, sampleRate: rate)
             testRecognizedOnset(rules: rules, sampleRate: rate)
+            try testSiriSamples(rules: rules, sampleRate: rate)
             testPipeline(rules: rules, sampleRate: rate)
         }
     }
@@ -163,7 +164,7 @@ struct InterfaceAudioRegression {
 
     private static func testRecognizedOnset(rules: InterfaceSoundRules, sampleRate: Double) {
         let start = Int(sampleRate * 0.11)
-        for rule in rules.rules {
+        for (ruleIndex, rule) in rules.rules.enumerated() {
             let router = InterfaceSoundRouter(rules: rules)
             var detectedAt: Int?
             for index in 0 ..< start + rule.original.count + rules.lookAhead {
@@ -174,9 +175,54 @@ struct InterfaceAudioRegression {
                 }
             }
             precondition(router.status.replacements.load(ordering: .relaxed) == 1)
-            precondition((detectedAt ?? Int.max) <= start, "Played the onset before recognizing \(rule.name)")
+            precondition(router.status.lastRule.load(ordering: .relaxed) == ruleIndex)
+            let escapedFrames = max(0, (detectedAt ?? Int.max) - start)
+            precondition(rule.original.prefix(escapedFrames).allSatisfy { $0.peak < 0.00002 },
+                         "Played the onset before recognizing \(rule.name)")
         }
         print(Int(sampleRate), "every known sample recognized before its onset reached playback")
+    }
+
+    private static func testSiriSamples(rules: InterfaceSoundRules, sampleRate: Double) throws {
+        let samples = [
+            ("jbl_begin.caf", "Siri 开始"),
+            ("jbl_begin_short.caf", "Siri 开始（短音）"),
+            ("jbl_cancel.caf", "Siri 取消"),
+            ("jbl_confirm.caf", "Siri 确认")
+        ]
+        let router = InterfaceSoundRouter(rules: rules)
+        let quiet = Array(repeating: Frame(), count: Int(sampleRate * 0.14))
+        for (index, (file, name)) in samples.enumerated() {
+            let url = InterfaceSoundRules.systemFolder.appending(path: "siri/\(file)")
+            let input = try InterfaceSoundRules.frames(at: url, sampleRate: sampleRate)
+            var detectedAt: Int?
+            let output = (quiet + input + quiet).enumerated().map { frameIndex, frame in
+                let result = router.process(frame)
+                if detectedAt == nil, router.status.replacements.load(ordering: .relaxed) > UInt64(index) {
+                    detectedAt = frameIndex - rules.lookAhead - quiet.count
+                }
+                return result
+            }
+            precondition(router.status.replacements.load(ordering: .relaxed) == UInt64(index + 1), name)
+            let ruleIndex = router.status.lastRule.load(ordering: .relaxed)
+            precondition(rules.rules.indices.contains(ruleIndex) && rules.rules[ruleIndex].name == name, name)
+            let escaped = max(detectedAt ?? 0, 0)
+            precondition(input.prefix(escaped).allSatisfy { $0.peak < 0.00035 }, name)
+
+            // Start after the classic sample plus the longest native lead-in.
+            let tailStart = rules.rules[ruleIndex].replacement.count + Int(sampleRate * 0.10)
+            let tailEnd = input.count
+            precondition(tailStart < tailEnd, name)
+            let first = quiet.count + rules.lookAhead + tailStart
+            let last = quiet.count + rules.lookAhead + tailEnd
+            let error = output[first ..< last].reduce(Float(0)) { energy, frame in
+                energy + frame.left * frame.left + frame.right * frame.right
+            }
+            let tailRMS = sqrt(error / Float(2 * (last - first)))
+            precondition(tailRMS < 0.0001, "Native Siri tail remained for \(name)")
+            print(Int(sampleRate), name, "post-replacement tail RMS", tailRMS)
+        }
+        print(Int(sampleRate), "all four complete Siri samples matched exactly once")
     }
 
     private static func testPipeline(rules: InterfaceSoundRules, sampleRate: Double) {

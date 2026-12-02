@@ -32,6 +32,12 @@
 
 Catalina 的 `Core.pkg` 清单中，Core Audio 的 Finder 目录只有「移到废纸篓」「清空废纸篓」两份音效。Finder.app 另有 `Invitation.aiff`。普通移动、放回和复制完成暂无确认的 Catalina 独立音效文件，当前仍需验证 Catalina 操作时是否播放共用音效。
 
+### Siri 音效映射
+
+对比本机 macOS 27.2.1 与 Catalina 包，`siri/jbl_begin.caf`、`siri/jbl_cancel.caf`、`siri/jbl_confirm.caf` 解码后的样本均不同，分别映射到 Catalina 的同名音效。本机另有 `siri/jbl_begin_short.caf`，样本与长版不同，共用 Catalina 开始音。取消音约有 44 ms 的近静音前导，匹配从有效波形开始，原样回放前导。
+
+已验证四段完整样本进入识别器后的单次匹配及替换，暂未确认 Siri 实际使用的进程和音频路径。
+
 ## Finder 场景验证
 
 | 场景 | 真机触发方式 |

@@ -34,7 +34,11 @@ struct InterfaceSoundRules: Sendable {
         Files(name: "拖到废纸篓", current: "dock/drag to trash.aif", classic: "dock/drag to trash.aif"),
         Files(name: "清空废纸篓", current: "finder/empty trash.aif", classic: "finder/empty trash.aif"),
         Files(name: "截屏", current: "system/Screen Capture.aif", classic: "system/Shutter.aif"),
-        Files(name: "卷挂载", current: "system/Volume Mount.aif", classic: "system/Volume Mount.aif")
+        Files(name: "卷挂载", current: "system/Volume Mount.aif", classic: "system/Volume Mount.aif"),
+        Files(name: "Siri 开始", current: "siri/jbl_begin.caf", classic: "siri/jbl_begin.caf"),
+        Files(name: "Siri 开始（短音）", current: "siri/jbl_begin_short.caf", classic: "siri/jbl_begin.caf"),
+        Files(name: "Siri 取消", current: "siri/jbl_cancel.caf", classic: "siri/jbl_cancel.caf"),
+        Files(name: "Siri 确认", current: "siri/jbl_confirm.caf", classic: "siri/jbl_confirm.caf")
     ]
 
     let rules: [Rule]
@@ -53,7 +57,11 @@ struct InterfaceSoundRules: Sendable {
             let currentURL = Self.systemFolder.appending(path: entry.current, directoryHint: .notDirectory)
             guard FileManager.default.fileExists(atPath: classicURL.path(percentEncoded: false)),
                   FileManager.default.fileExists(atPath: currentURL.path(percentEncoded: false)) else { return nil }
-            let original = try Self.frames(at: currentURL, sampleRate: sampleRate)
+            let decoded = try Self.frames(at: currentURL, sampleRate: sampleRate)
+            // Some system files have a long, near-silent lead-in. Keep that
+            // prefix on the original path, and align the replacement to sound.
+            let lead = decoded.firstIndex { $0.peak >= 0.00002 } ?? decoded.count
+            let original = lead >= latestProbe ? Array(decoded.dropFirst(lead)) : decoded
             let replacement = try Self.frames(at: classicURL, sampleRate: sampleRate)
             guard original.count > latestProbe + fingerprintLength, !replacement.isEmpty else { return nil }
             let onset = (0 ..< latestProbe + fingerprintLength).map { index in
