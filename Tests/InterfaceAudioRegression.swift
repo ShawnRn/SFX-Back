@@ -9,6 +9,7 @@ struct InterfaceAudioRegression {
             fatalError("Pass the local Catalina sound pack directory.")
         }
         let pack = URL(filePath: CommandLine.arguments[1], directoryHint: .isDirectory)
+        try testPackManifest(from: pack)
         for rate in [44_100.0, 48_000.0] {
             let rules = try InterfaceSoundRules(pack: pack, sampleRate: rate)
             guard let mount = rules.rules.first(where: { $0.name == "卷挂载" }),
@@ -66,6 +67,91 @@ struct InterfaceAudioRegression {
             testMultichannelOutput(rules: rules, sampleRate: rate, stallWorker: false)
             testMultichannelOutput(rules: rules, sampleRate: rate, stallWorker: true)
         }
+    }
+
+    private static func testPackManifest(from legacy: URL) throws {
+        let fm = FileManager.default
+        let pack = fm.temporaryDirectory.appending(path: "sfxback-manifest-\(UUID())", directoryHint: .isDirectory)
+        try fm.createDirectory(at: pack, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: pack) }
+        try fm.copyItem(at: legacy.appending(path: "SystemSounds"), to: pack.appending(path: "SystemSounds"))
+        let custom = pack.appending(path: "User Samples", directoryHint: .isDirectory)
+        try fm.createDirectory(at: custom, withIntermediateDirectories: true)
+        let replacement = "User Samples/Classic Funk.aiff"
+        let reference = "User Samples/Modern Media Keys.aif"
+        let systemRoot = InterfaceSoundRules.systemFolder
+        try fm.copyItem(at: legacy.appending(path: "Alerts/Funk.aiff"), to: pack.appending(path: replacement))
+        try fm.copyItem(at: systemRoot.appending(path: "system/Media Keys.aif"), to: pack.appending(path: reference))
+        let manifest = pack.appending(path: "sfxback.json")
+        let move = ["name": "自选 Finder 音效", "systemSample": "system/Volume Mount.aif", "replacement": replacement]
+        let eject = ["name": "自选推出音效", "systemSample": "system/Volume Unmount.aif", "replacement": replacement]
+        let media = ["name": "自选媒体键音效", "referenceSample": reference, "replacement": replacement]
+
+        func write(version: Int = 1, _ entries: [[String: String]]) throws {
+            let data = try JSONSerialization.data(withJSONObject: ["version": version, "replacements": entries])
+            try data.write(to: manifest, options: .atomic)
+        }
+
+        func requireRejection(_ fragment: String) throws {
+            do {
+                _ = try InterfaceSoundRules(pack: pack, sampleRate: 48_000)
+                preconditionFailure("Accepted an invalid manifest")
+            } catch {
+                precondition(error.localizedDescription.contains(fragment), error.localizedDescription)
+            }
+        }
+
+        let defaults = try InterfaceSoundRules(pack: pack, sampleRate: 48_000)
+        try write([move, eject, media])
+        let rules = try InterfaceSoundRules(pack: pack, sampleRate: 48_000)
+        precondition(rules.rules.count == defaults.rules.count + 2)
+        precondition(rules.rules.contains { $0.name == "截屏" })
+        precondition(!rules.rules.contains { $0.name == "卷挂载" })
+        let expectedAudio = try InterfaceSoundRules.frames(at: pack.appending(path: replacement), sampleRate: 48_000)
+        let fixtures = [
+            ("自选 Finder 音效", systemRoot.appending(path: "system/Volume Mount.aif"), true),
+            ("自选推出音效", systemRoot.appending(path: "system/Volume Unmount.aif"), false),
+            ("自选媒体键音效", pack.appending(path: reference), false)
+        ]
+        let silence = Array(repeating: Frame(), count: 12_000)
+        let router = InterfaceSoundRouter(rules: rules)
+        for (index, fixture) in fixtures.enumerated() {
+            let (name, url, isFinderCue) = fixture
+            let input = try InterfaceSoundRules.frames(at: url, sampleRate: 48_000)
+            let output = (silence + input + silence).map(router.process)
+            precondition(router.status.replacements.load(ordering: .relaxed) == UInt64(index + 1), name)
+            let match = router.status.lastRule.load(ordering: .relaxed)
+            precondition(rules.rules.indices.contains(match), name)
+            let rule = rules.rules[match]
+            precondition(rule.name == name && rule.replacement == expectedAudio, name)
+            precondition(rule.isFinderOperationCue == isFinderCue, name)
+
+            let start = silence.count + input.count - rule.original.count + rules.lookAhead
+            let found = output[start ..< start + expectedAudio.count]
+            let expectedEnergy = expectedAudio.reduce(0.0) { $0 + Double($1.left) * Double($1.left) }
+            let foundEnergy = found.reduce(0.0) { $0 + Double($1.left) * Double($1.left) }
+            let dot = zip(found, expectedAudio).reduce(0.0) { $0 + Double($1.0.left) * Double($1.1.left) }
+            precondition(expectedEnergy > 0 && foundEnergy > 0 && dot / sqrt(expectedEnergy * foundEnergy) > 0.999,
+                         "Played a different file for \(name)")
+        }
+
+        try write(version: 2, [move])
+        try requireRejection("版本")
+        try write([move, move])
+        try requireRejection("重复配置")
+        try write([["name": "文件不存在", "referenceSample": "missing.aif", "replacement": replacement]])
+        try requireRejection("找不到")
+        try write([["name": "路径越界", "systemSample": "../Media Keys.aif", "replacement": replacement]])
+        try requireRejection("无效的相对路径")
+        let escape = custom.appending(path: "Outside.aiff")
+        try fm.createSymbolicLink(at: escape, withDestinationURL: legacy.appending(path: "Alerts/Funk.aiff"))
+        try write([["name": "链接越界", "referenceSample": reference, "replacement": "User Samples/Outside.aiff"]])
+        try requireRejection("找不到")
+        let duplicate = custom.appending(path: "Duplicate.aif")
+        try fm.copyItem(at: systemRoot.appending(path: "system/Volume Mount.aif"), to: duplicate)
+        try write([["name": "复制的参考样本", "referenceSample": "User Samples/Duplicate.aif", "replacement": replacement]])
+        try requireRejection("相同的参考波形")
+        print("Manifest added two live rules, overrode the Finder cue and rejected ambiguous or invalid input.")
     }
 
     private static func testClockDrift(_ input: [Frame], rules: InterfaceSoundRules, sampleRate: Double) {

@@ -18,6 +18,30 @@ SFX Back 是一个 macOS 菜单栏 App，目标是在现代 macOS 上恢复 Big 
 
 [音源与场景清单](SOUND-SOURCES.md)说明如何找到本地音效包。[开发计划](PLAN.md)记录首版范围与验收条件。[原始调研记录](macos_app.md)记录项目背景。
 
+## 自定义音效映射
+
+App 每次启用界面音效替换时，会读取所选音效包根目录下可选的 `sfxback.json`。没有清单时继续使用内置 Catalina 映射。清单可以覆盖同一个系统样本的替代音，也可以增加新样本。下面是一个示例。
+
+```json
+{
+  "version": 1,
+  "replacements": [
+    {
+      "name": "自选推出音效",
+      "systemSample": "system/Volume Unmount.aif",
+      "replacement": "Alerts/Funk.aiff"
+    },
+    {
+      "name": "自选媒体键音效",
+      "referenceSample": "User Samples/Modern Media Keys.aif",
+      "replacement": "Alerts/Funk.aiff"
+    }
+  ]
+}
+```
+
+每条规则使用一个参考来源。`systemSample` 相对于 macOS 的 Core Audio `SystemSounds` 目录，`referenceSample` 和 `replacement` 相对于所选音效包根目录。替换发生在被捕获的系统音效进程实际播放参考波形时。无效路径、缺失音频和冲突的参考样本会在接管前报告。
+
 ## 本机构建签名
 
 `Config/Signing.xcconfig` 可选载入同目录下的 `Signing.local.xcconfig`。在本机开发时，可将该本地文件中的 `CODE_SIGN_STYLE` 设为 `Manual`，将 `CODE_SIGN_IDENTITY` 设为钥匙串中有效的 Apple Development 签名标识。Git 忽略本地文件。构建保留相同的包标识及签名身份，有助于 macOS 在更新构建后识别同一个 App。
