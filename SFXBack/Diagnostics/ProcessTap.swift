@@ -2,6 +2,10 @@ import CoreAudio
 import Dispatch
 import Foundation
 
+struct SystemSoundOutputNotReady: LocalizedError {
+    var errorDescription: String? { "系统音效输出尚未就绪，已保留原声。" }
+}
+
 final class ProcessTap {
     let meter = PeakMeter()
     private(set) var format = AudioStreamBasicDescription()
@@ -137,11 +141,9 @@ final class ProcessTap {
         guard let (description, pipeline) = pendingReplacement else { return }
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(3))
-        while !pipeline.isOutputReady {
-            guard !pipeline.status.incompatibleBuffers.load(ordering: .relaxed), clock.now < deadline else {
-                throw CocoaError(.featureUnsupported, userInfo: [
-                    NSLocalizedDescriptionKey: "系统音效输出尚未就绪，已保留原声。"
-                ])
+        while !pipeline.isOutputReady && !pipeline.status.incompatibleBuffers.load(ordering: .relaxed) {
+            guard clock.now < deadline else {
+                throw SystemSoundOutputNotReady()
             }
             try await Task.sleep(for: .milliseconds(20))
         }

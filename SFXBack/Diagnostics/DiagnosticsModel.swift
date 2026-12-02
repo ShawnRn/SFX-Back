@@ -141,13 +141,7 @@ final class DiagnosticsModel {
                     state = .idle
                     isReplacing = false
                 } else {
-                    state = .monitoring(statistics)
-                    if let status = statistics.replacement, let output = statistics.outputDevice, let replacementPack {
-                        watchReplacement(
-                            status: status, output: OutputRoute(id: output, rate: statistics.sampleRate, map: statistics.outputMap),
-                            process: process, pack: replacementPack
-                        )
-                    }
+                    startMonitoring(statistics, process: process, pack: replacementPack)
                 }
             } catch {
                 if case .starting = state {
@@ -156,6 +150,16 @@ final class DiagnosticsModel {
                 state = .idle
                 isReplacing = false
             }
+        }
+    }
+
+    private func startMonitoring(_ statistics: TapStatistics, process: AudioProcess, pack: URL?) {
+        state = .monitoring(statistics)
+        if let status = statistics.replacement, let output = statistics.outputDevice, let pack {
+            watchReplacement(
+                status: status, output: OutputRoute(id: output, rate: statistics.sampleRate, map: statistics.outputMap),
+                process: process, pack: pack
+            )
         }
     }
 
@@ -242,16 +246,33 @@ final class DiagnosticsModel {
         state = .reconnecting
         logger.notice("System audio route changed; releasing the previous tap before reconnecting")
         startupTask = Task {
+            defer { startupTask = nil }
             await worker.stop()
             do {
-                let candidate = try await waitForOutput()
-                try Task.checkCancellation()
-                startupTask = nil
-                state = .idle
-                selectedProcessID = candidate.process.id
-                start(process: candidate.process, replacementPack: pack)
+                var retryDelay = Duration.milliseconds(500)
+                while true {
+                    let candidate = try await waitForOutput()
+                    try Task.checkCancellation()
+                    do {
+                        let statistics = try await worker.start(process: candidate.process, replacementPack: pack)
+                        if Task.isCancelled {
+                            await worker.stop()
+                            throw CancellationError()
+                        }
+                        selectedProcessID = candidate.process.id
+                        errorMessage = nil
+                        startMonitoring(statistics, process: candidate.process, pack: pack)
+                        return
+                    } catch is SystemSoundOutputNotReady {
+                        // The worker releases the unmuted tap before returning this error.
+                        try await Task.sleep(for: retryDelay)
+                        retryDelay = min(retryDelay * 2, .seconds(5))
+                    }
+                }
             } catch {
-                startupTask = nil
+                if case .reconnecting = state {
+                    errorMessage = error.localizedDescription
+                }
                 state = .idle
                 isReplacing = false
             }

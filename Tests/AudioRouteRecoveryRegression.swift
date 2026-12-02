@@ -7,10 +7,68 @@ struct AudioRouteRecoveryRegression {
     @MainActor
     static func main() async throws {
         try await testReconnectAndStopOnOverload()
+        try await testOutputReadinessRetry()
+        try await testRecoveryStopsOnStartupError()
         try await testCancelWhileWaiting()
         try await testDrainTimeout()
         try await testManualStopWaitsForHandoff()
         try await testManualStopDoesNotReconnect()
+    }
+
+    @MainActor
+    private static func testOutputReadinessRetry() async throws {
+        for cancel in [false, true] {
+            let hardware = FakeHardware()
+            let worker = FakeTap([
+                .init(pid: 10, device: 100, rate: 48_000),
+                .init(pid: 10, device: 200, rate: 44_100, startupError: SystemSoundOutputNotReady()),
+                .init(pid: 10, device: 200, rate: 44_100, startupError: SystemSoundOutputNotReady()),
+                .init(pid: 20, device: 300, rate: 48_000)
+            ])
+            let model = DiagnosticsModel(worker: worker, hardware: hardware.probe)
+            model.startReplacement(pack: pack)
+            try await eventually { model.statistics?.outputDevice == 100 }
+
+            hardware.output = .init(id: 200, rate: 44_100)
+            try await eventually { await worker.actions().count == 4 }
+            precondition(model.isReconnecting && model.isReplacing)
+            precondition(model.statistics == nil && model.errorMessage == nil)
+            hardware.output = .init(id: 300, rate: 48_000)
+            hardware.process = .init(id: 20, pid: 20, name: "systemsoundserverd")
+
+            let attempts: [FakeTap.Action] = [.start(10, pack), .stop, .start(10, pack), .start(10, pack)]
+            if cancel {
+                model.stop()
+                try await eventually { !model.isBusy }
+                let history = await worker.actions()
+                precondition(history == attempts)
+            } else {
+                try await eventually { model.statistics?.outputDevice == 300 }
+                let history = await worker.actions()
+                precondition(history == attempts + [.start(20, pack)])
+                model.statistics?.replacement?.nativeHandoffReady.store(true, ordering: .releasing)
+                model.stop()
+                try await eventually { !model.isBusy }
+            }
+        }
+        print("Output readiness timeouts kept replacement enabled, retried the latest route and respected cancellation.")
+    }
+
+    @MainActor
+    private static func testRecoveryStopsOnStartupError() async throws {
+        let hardware = FakeHardware()
+        let worker = FakeTap([
+            .init(pid: 10, device: 100, rate: 48_000),
+            .init(pid: 10, device: 200, rate: 48_000, startupError: CocoaError(.featureUnsupported))
+        ])
+        let model = DiagnosticsModel(worker: worker, hardware: hardware.probe)
+        model.startReplacement(pack: pack)
+        try await eventually { model.statistics?.outputDevice == 100 }
+        hardware.output = .init(id: 200, rate: 48_000)
+        try await eventually { !model.isBusy && model.errorMessage != nil }
+        let history = await worker.actions()
+        precondition(history == [.start(10, pack), .stop, .start(10, pack)])
+        print("An unrelated startup error stopped recovery and left native playback available.")
     }
 
     @MainActor
@@ -192,6 +250,7 @@ struct AudioRouteRecoveryRegression {
             let device: AudioProcess.ID
             let rate: Double
             var map: StereoOutputMap? = nil
+            var startupError: (any Error)? = nil
         }
 
         enum Action: Equatable {
@@ -214,6 +273,7 @@ struct AudioRouteRecoveryRegression {
                 preconditionFailure("Unexpected process or missing replacement pack")
             }
             history.append(.start(process.pid, replacementPack))
+            if let error = request.startupError { throw error }
             active = true
             let status = InterfaceSoundRouter.Status(ruleNames: [])
             status.renderedFrames.store(512, ordering: .relaxed)
