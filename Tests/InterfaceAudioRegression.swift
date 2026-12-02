@@ -64,6 +64,7 @@ struct InterfaceAudioRegression {
             testRecognizedOnset(rules: rules, sampleRate: rate)
             try testSiriSamples(rules: rules, sampleRate: rate)
             testPipeline(rules: rules, sampleRate: rate)
+            testPartialDeadlineFallback(rules: rules, sampleRate: rate)
             testMultichannelOutput(rules: rules, sampleRate: rate, stallWorker: false)
             testMultichannelOutput(rules: rules, sampleRate: rate, stallWorker: true)
         }
@@ -367,6 +368,76 @@ struct InterfaceAudioRegression {
                       stallWorker ? "worker stall kept the raw timeline" : "ring wrap preserved every frame")
             }
         }
+    }
+
+    private static func testPartialDeadlineFallback(rules: InterfaceSoundRules, sampleRate: Double) {
+        guard let mount = rules.rules.first(where: { $0.name == "卷挂载" }) else {
+            fatalError("The deadline regression requires the Finder system sample.")
+        }
+        let blockSize = 512
+        let start = Int(sampleRate * 0.095)
+        let source = Array(repeating: Frame(), count: start) + mount.original
+        let baseline = source.map(InterfaceSoundRouter(rules: rules).process)
+        let freezeAtBlock = Int(sampleRate * 0.25) / blockSize
+        let firstUnprocessed = freezeAtBlock * blockSize - rules.lookAhead
+        let pipeline = InterfaceAudioPipeline(
+            router: InterfaceSoundRouter(rules: rules), sampleRate: sampleRate,
+            bufferFrames: blockSize, outputMap: .stereo
+        )
+        var input = Array(repeating: Float(0), count: 2 * blockSize)
+        var output = input
+        render(pipeline, input: &input, output: &output, channels: 2)
+        precondition(pipeline.isOutputReady)
+        pipeline.activate()
+
+        var observedProcessedAudio = false
+        var observedRawFallback = false
+        let ramp = Int(sampleRate * 0.002)
+        for block in 0 ..< freezeAtBlock + 12 {
+            for offset in 0 ..< blockSize {
+                let frame = source[block * blockSize + offset]
+                input[2 * offset] = frame.left
+                input[2 * offset + 1] = frame.right
+            }
+            render(pipeline, input: &input, output: &output, channels: 2)
+            if block < freezeAtBlock { pipeline.processAvailable() }
+
+            let first = block * blockSize - pipeline.latencyFrames
+            guard first >= 0 else { continue }
+            let fellBack = pipeline.status.missedPlaybackDeadline.load(ordering: .relaxed)
+            let isPartial = first < firstUnprocessed && firstUnprocessed < first + blockSize
+            if isPartial {
+                precondition(fellBack)
+                precondition(pipeline.status.framesMissingAtDeadline.load(ordering: .relaxed) ==
+                             first + blockSize - firstUnprocessed)
+                for timeline in first ..< firstUnprocessed {
+                    let expected = baseline[timeline + rules.lookAhead]
+                    let offset = (timeline - first) * 2
+                    if expected != source[timeline] {
+                        observedProcessedAudio = true
+                    }
+                    precondition(output[offset] == expected.left && output[offset + 1] == expected.right,
+                                 "Discarded processed frames before the first missing frame")
+                }
+            }
+            guard fellBack else { continue }
+            let originalAtBoundary = source[firstUnprocessed - 1]
+            let processedAtBoundary = baseline[firstUnprocessed - 1 + rules.lookAhead]
+            for timeline in max(first, firstUnprocessed) ..< first + blockSize {
+                let elapsed = timeline - firstUnprocessed
+                let fade = max(0, 1 - Float(elapsed) / Float(ramp))
+                let frame = source[timeline]
+                let left = frame.left + (processedAtBoundary.left - originalAtBoundary.left) * fade
+                let right = frame.right + (processedAtBoundary.right - originalAtBoundary.right) * fade
+                let offset = (timeline - first) * 2
+                precondition(abs(output[offset] - left) < 0.0000001 &&
+                             abs(output[offset + 1] - right) < 0.0000001,
+                             "Fallback did not keep the original sample timeline")
+                if elapsed >= ramp { observedRawFallback = true }
+            }
+        }
+        precondition(observedProcessedAudio && observedRawFallback)
+        print(Int(sampleRate), "partial deadline kept processed frames and ramped to time-aligned original audio")
     }
 
     private static func testMultichannelOutput(

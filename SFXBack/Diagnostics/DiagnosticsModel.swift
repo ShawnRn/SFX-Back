@@ -193,7 +193,7 @@ final class DiagnosticsModel {
                     reconnect(pack: pack)
                     return
                 }
-                if status.missedPlaybackDeadline.load(ordering: .relaxed) {
+                if status.missedPlaybackDeadline.load(ordering: .acquiring) {
                     let missing = status.framesMissingAtDeadline.load(ordering: .relaxed)
                     logger.error("Interface DSP missed a playback deadline (\(missing) frames); routing original audio")
                     errorMessage = "音效处理超过回放时间，已恢复系统原声。"

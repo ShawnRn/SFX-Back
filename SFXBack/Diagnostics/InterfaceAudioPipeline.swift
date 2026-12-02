@@ -35,11 +35,17 @@ struct StereoOutputMap: Equatable, Sendable {
 final class InterfaceAudioPipeline: @unchecked Sendable {
     typealias Frame = InterfaceSoundRules.StereoFrame
 
+    private struct Fallback {
+        let firstFrame: Int
+        let boundaryOffset: Frame
+    }
+
     private static let capacity = 1 << 16
     private let router: InterfaceSoundRouter
     private let lookAhead: Int
     private let outputMap: StereoOutputMap
     private let outputBufferLayout: [Int]?
+    private let transitionFrames: Int
     private let outputReady = Atomic<Bool>(false)
     private let activated = Atomic<Bool>(false)
     private let raw: UnsafeMutablePointer<Frame>
@@ -48,6 +54,7 @@ final class InterfaceAudioPipeline: @unchecked Sendable {
     private let processedEnd = Atomic<Int>(0)
     private let controlQueue = DispatchQueue(label: "com.shawnrain.sfxback.interface-dsp", qos: .userInteractive)
     private var timer: DispatchSourceTimer?
+    private var fallback: Fallback?
     private var directFallback = false
     private var nextInputSampleTime: Double?
 
@@ -62,6 +69,7 @@ final class InterfaceAudioPipeline: @unchecked Sendable {
         lookAhead = router.lookAhead
         self.outputMap = outputMap
         self.outputBufferLayout = outputBufferLayout
+        transitionFrames = max(1, Int(sampleRate * 0.002))
         status = router.status
         latencyFrames = router.lookAhead + max(Int(sampleRate * 0.065), bufferFrames * 3)
         raw = .allocate(capacity: Self.capacity)
@@ -92,7 +100,7 @@ final class InterfaceAudioPipeline: @unchecked Sendable {
 
     // Only the processing queue calls this while HAL is active.
     func processAvailable() {
-        guard !status.missedPlaybackDeadline.load(ordering: .relaxed),
+        guard !status.missedPlaybackDeadline.load(ordering: .acquiring),
               !status.incompatibleBuffers.load(ordering: .relaxed) else { return }
         var index = processedEnd.load(ordering: .relaxed)
         let available = capturedEnd.load(ordering: .acquiring)
@@ -146,7 +154,7 @@ final class InterfaceAudioPipeline: @unchecked Sendable {
         let completed = processedEnd.load(ordering: .acquiring)
         if directFallback || end - min(completed, max(0, begin - latencyFrames)) >= Self.capacity {
             directFallback = true
-            status.missedPlaybackDeadline.store(true, ordering: .relaxed)
+            status.missedPlaybackDeadline.store(true, ordering: .releasing)
             copyDirectly(source, to: destination)
             return
         }
@@ -159,23 +167,48 @@ final class InterfaceAudioPipeline: @unchecked Sendable {
         let firstOutput = begin - latencyFrames
         let lastOutput = end - 1 - latencyFrames
         let published = processedEnd.load(ordering: .acquiring)
-        if lastOutput >= 0, lastOutput + lookAhead >= published,
-           !status.missedPlaybackDeadline.load(ordering: .relaxed) {
-            // The unprocessed ring has the same delayed timeline as the processed
-            // ring. It stays available until supervision releases the muted tap.
-            status.framesMissingAtDeadline.store(lastOutput + lookAhead + 1 - published, ordering: .relaxed)
-            status.missedPlaybackDeadline.store(true, ordering: .relaxed)
+        let readyThrough = published - lookAhead - 1
+        var missingFrames = 0
+        if fallback == nil, lastOutput >= 0, lastOutput > readyThrough {
+            // Keep every frame the worker has already committed. Fall back to
+            // the original on the same timeline starting with the first gap.
+            let firstMissing = max(0, firstOutput, readyThrough + 1)
+            let boundaryOffset: Frame
+            if firstMissing > 0 {
+                let previous = firstMissing - 1
+                let done = processed[slot(previous + lookAhead)]
+                let original = raw[slot(previous)]
+                boundaryOffset = Frame(left: done.left - original.left, right: done.right - original.right)
+            } else {
+                boundaryOffset = Frame()
+            }
+            fallback = Fallback(firstFrame: firstMissing, boundaryOffset: boundaryOffset)
+            missingFrames = lastOutput - firstMissing + 1
         }
-        let bypass = status.missedPlaybackDeadline.load(ordering: .relaxed)
+
+        let fallback = self.fallback
         for index in 0 ..< destination.count {
             let position = firstOutput + index
             if position < 0 {
                 destination.write(Frame(), at: index)
-            } else if bypass {
-                destination.write(raw[slot(position)], at: index)
+            } else if let fallback, position >= fallback.firstFrame {
+                var original = raw[slot(position)]
+                let elapsed = position - fallback.firstFrame
+                if elapsed < transitionFrames {
+                    // Decay the difference between the two streams without
+                    // repeating or dropping samples at the handoff.
+                    let fraction = 1 - Float(elapsed) / Float(transitionFrames)
+                    original.left += fallback.boundaryOffset.left * fraction
+                    original.right += fallback.boundaryOffset.right * fraction
+                }
+                destination.write(original, at: index)
             } else {
                 destination.write(processed[slot(position + lookAhead)], at: index)
             }
+        }
+        if missingFrames > 0 {
+            status.framesMissingAtDeadline.store(missingFrames, ordering: .relaxed)
+            status.missedPlaybackDeadline.store(true, ordering: .releasing)
         }
         _ = status.renderedFrames.wrappingAdd(UInt64(destination.count), ordering: .relaxed)
     }
