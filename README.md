@@ -14,3 +14,15 @@ SFX Back 是一个 macOS 菜单栏 App，目标是在现代 macOS 上恢复 Big 
 - 诊断保留原声，关闭窗口或停止时会释放监听。自动替换使用系统音频录制授权，仅支持符合条件的立体声音效输出设备。检测到音频流异常、进程或输出设备变化时会停用替换。
 
 [音源与场景清单](SOUND-SOURCES.md)说明如何找到本地音效包。[开发计划](PLAN.md)记录首版范围与验收条件。[原始调研记录](macos_app.md)记录项目背景。
+
+## 高频替换回归
+
+本地音效包就绪后，可以运行以下检查，覆盖连续重叠、前一段被截断和未识别波形的逐帧透传。
+
+```sh
+test_dir="$(mktemp -d)"
+xcrun swiftc -O -swift-version 6 SFXBack/Diagnostics/InterfaceSoundRules.swift \
+  SFXBack/Diagnostics/InterfaceSoundRouter.swift Tests/InterfaceAudioRegression.swift \
+  -o "$test_dir/interface-audio-regression"
+"$test_dir/interface-audio-regression" "LocalSoundPacks/Catalina 10.15.7 (19H15)"
+```

@@ -22,7 +22,6 @@ struct InterfaceSoundRules: Sendable {
         let replacement: [StereoFrame]
         let fingerprint: [Float]
         let fingerprintStart: Int
-        let fingerprintNorm: Float
     }
 
     static let systemFolder = URL(
@@ -78,7 +77,7 @@ struct InterfaceSoundRules: Sendable {
             let probe = onset[start ..< start + fingerprintLength]
             return Rule(
                 name: entry.name, original: original, replacement: replacement,
-                fingerprint: probe.map { $0 / norm }, fingerprintStart: start, fingerprintNorm: norm
+                fingerprint: probe.map { $0 / norm }, fingerprintStart: start
             )
         }
         guard !rules.isEmpty else {
