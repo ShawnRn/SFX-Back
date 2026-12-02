@@ -47,6 +47,18 @@ struct SystemSoundOutput: Sendable {
         return rate
     }
 
+    static func bufferFrameCount(of id: AudioObjectID) throws -> Int {
+        var address = property(kAudioDevicePropertyBufferFrameSize)
+        var count: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        try checkAudioStatus(
+            AudioObjectGetPropertyData(id, &address, 0, nil, &size, &count),
+            operation: "读取系统音效设备缓冲大小"
+        )
+        guard (1 ... 8_192).contains(count) else { throw unsupported() }
+        return Int(count)
+    }
+
     static func validateAggregate(_ id: AudioObjectID, rate: Double) throws {
         guard try streamChannels(of: id, scope: kAudioObjectPropertyScopeInput) == 2,
               try streamChannels(of: id, scope: kAudioObjectPropertyScopeOutput) == 2 else {

@@ -1,8 +1,7 @@
 import Accelerate
-import CoreAudio
 import Synchronization
 
-/// Owned by a single HAL I/O callback. The UI observes only the atomic counters.
+/// Owned by the audio processing queue. The UI observes only the atomic counters.
 final class InterfaceSoundRouter {
     typealias Frame = InterfaceSoundRules.StereoFrame
 
@@ -12,6 +11,7 @@ final class InterfaceSoundRouter {
         let lastRule = Atomic<Int>(-1)
         let renderedFrames = Atomic<UInt64>(0)
         let incompatibleBuffers = Atomic<Bool>(false)
+        let missedPlaybackDeadline = Atomic<Bool>(false)
 
         init(ruleNames: [String]) {
             self.ruleNames = ruleNames
@@ -78,6 +78,7 @@ final class InterfaceSoundRouter {
     }
 
     private let rules: InterfaceSoundRules
+    var lookAhead: Int { rules.lookAhead }
     let status: Status
     private var history: [Frame]
     private var probe: [Float]
@@ -324,57 +325,5 @@ final class InterfaceSoundRouter {
             }
         }
         return best
-    }
-
-    func render(input: UnsafePointer<AudioBufferList>, output: UnsafeMutablePointer<AudioBufferList>) {
-        let input = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
-        let output = UnsafeMutableAudioBufferListPointer(output)
-        guard let source = StereoIO(input), let destination = StereoIO(output), source.count == destination.count else {
-            status.incompatibleBuffers.store(true, ordering: .relaxed)
-            // Keep sound available on standard buffers even if the stream sizes temporarily differ.
-            if let source = StereoIO(input), let destination = StereoIO(output) {
-                for frame in 0 ..< min(source.count, destination.count) {
-                    destination.write(source.read(frame), at: frame)
-                }
-            }
-            return
-        }
-
-        for index in 0 ..< source.count {
-            destination.write(process(source.read(index)), at: index)
-        }
-        _ = status.renderedFrames.wrappingAdd(UInt64(source.count), ordering: .relaxed)
-    }
-
-    private struct StereoIO {
-        let left: UnsafeMutablePointer<Float>
-        let right: UnsafeMutablePointer<Float>
-        let stride: Int
-        let count: Int
-
-        init?(_ buffers: UnsafeMutableAudioBufferListPointer) {
-            if buffers.count == 1, buffers[0].mNumberChannels == 2, let data = buffers[0].mData {
-                left = data.assumingMemoryBound(to: Float.self)
-                right = left + 1
-                stride = 2
-                count = Int(buffers[0].mDataByteSize) / (2 * MemoryLayout<Float>.stride)
-            } else if buffers.count == 2, buffers[0].mNumberChannels == 1, buffers[1].mNumberChannels == 1,
-                      buffers[0].mDataByteSize == buffers[1].mDataByteSize,
-                      let leftData = buffers[0].mData, let rightData = buffers[1].mData {
-                left = leftData.assumingMemoryBound(to: Float.self)
-                right = rightData.assumingMemoryBound(to: Float.self)
-                stride = 1
-                count = Int(buffers[0].mDataByteSize) / MemoryLayout<Float>.stride
-            } else { return nil }
-        }
-
-        func read(_ index: Int) -> Frame {
-            Frame(left: left[index * stride], right: right[index * stride])
-        }
-
-        func write(_ frame: Frame, at index: Int) {
-            left[index * stride] = frame.left
-            right[index * stride] = frame.right
-        }
     }
 }

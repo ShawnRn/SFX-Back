@@ -84,11 +84,21 @@ final class ProcessTap {
         if output != nil {
             try SystemSoundOutput.validateAggregate(deviceID, rate: format.mSampleRate)
         }
+        let pipeline = try router.map {
+            InterfaceAudioPipeline(
+                router: $0, sampleRate: format.mSampleRate,
+                bufferFrames: try SystemSoundOutput.bufferFrameCount(of: deviceID)
+            )
+        }
+        pipeline?.start()
         let meter = self.meter
         try checkAudioStatus(
             AudioDeviceCreateIOProcIDWithBlock(&ioProc, deviceID, nil) { _, input, _, output, _ in
-                meter.measure(input)
-                router?.render(input: input, output: output)
+                if let pipeline {
+                    pipeline.render(input: input, output: output)
+                } else {
+                    meter.measure(input)
+                }
             },
             operation: "注册音频回调"
         )

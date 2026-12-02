@@ -1,3 +1,4 @@
+import CoreAudio
 import Foundation
 
 @main
@@ -56,6 +57,56 @@ struct InterfaceAudioRegression {
             for (actual, original) in zip(output, unknown) {
                 precondition(actual.left == original.left && actual.right == original.right)
             }
+            testPipeline(rules: rules, sampleRate: rate)
         }
     }
+
+    private static func testPipeline(rules: InterfaceSoundRules, sampleRate: Double) {
+        let blockSize = 512
+        for stallWorker in [false, true] {
+            let pipeline = InterfaceAudioPipeline(
+                router: InterfaceSoundRouter(rules: rules), sampleRate: sampleRate, bufferFrames: blockSize
+            )
+            // Silence and a non-matching test tone, across the ring wrap.
+            let frames = (0 ..< 160 * blockSize).map { index in
+                Float(sin(Double(index) * 0.076)) * 0.018
+            }
+            var input = Array(repeating: Float(0), count: 2 * blockSize)
+            var output = input
+            for block in 0 ..< 160 {
+                for index in 0 ..< blockSize {
+                    let sample = frames[block * blockSize + index]
+                    input[2 * index] = sample
+                    input[2 * index + 1] = -sample
+                }
+                input.withUnsafeMutableBytes { source in
+                    output.withUnsafeMutableBytes { destination in
+                        var input = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
+                            mNumberChannels: 2, mDataByteSize: UInt32(source.count), mData: source.baseAddress
+                        ))
+                        var output = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
+                            mNumberChannels: 2, mDataByteSize: UInt32(destination.count), mData: destination.baseAddress
+                        ))
+                        pipeline.render(input: &input, output: &output)
+                    }
+                }
+                if !stallWorker || block < 45 {
+                    pipeline.processAvailable()
+                }
+                for index in 0 ..< blockSize {
+                    let frame = block * blockSize + index - pipeline.latencyFrames
+                    let expected = frame < 0 ? Float(0) : frames[frame]
+                    precondition(output[2 * index] == expected && output[2 * index + 1] == -expected)
+                }
+                // The production supervisor releases the tap on this transition.
+                if stallWorker && pipeline.status.missedPlaybackDeadline.load(ordering: .relaxed) {
+                    precondition(block >= 45)
+                    break
+                }
+            }
+            precondition(pipeline.status.missedPlaybackDeadline.load(ordering: .relaxed) == stallWorker)
+            print(Int(sampleRate), stallWorker ? "worker stall kept the raw timeline" : "ring wrap preserved every frame")
+        }
+    }
+
 }

@@ -115,6 +115,12 @@ final class DiagnosticsModel {
                     }
                     loggedCount = count
                 }
+                if status.missedPlaybackDeadline.load(ordering: .relaxed) {
+                    logger.error("Interface DSP missed a playback deadline; routing original audio")
+                    errorMessage = "音效处理超过回放时间，已恢复系统原声。"
+                    stop()
+                    return
+                }
                 if status.incompatibleBuffers.load(ordering: .relaxed)
                     || (try? SystemSoundOutput.currentID()) != output
                     || (try? SystemSoundOutput.sampleRate(of: output)).map({ abs($0 - rate) < 0.5 }) != true
