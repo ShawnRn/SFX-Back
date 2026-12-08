@@ -1,5 +1,6 @@
 import CoreAudio
 import Darwin
+import Dispatch
 
 struct AudioProcess: Identifiable, Sendable {
     let id: AudioObjectID
@@ -10,7 +11,7 @@ struct AudioProcess: Identifiable, Sendable {
         "\(name) (\(pid))"
     }
 
-    static func list() throws -> [Self] {
+    private static func objectIDs() throws -> [AudioObjectID] {
         let system = AudioObjectID(kAudioObjectSystemObject)
         var address = property(kAudioHardwarePropertyProcessObjectList)
         var size: UInt32 = 0
@@ -25,7 +26,28 @@ struct AudioProcess: Identifiable, Sendable {
             AudioObjectGetPropertyData(system, &address, 0, nil, &size, $0.baseAddress!)
         }, operation: "读取音频进程列表")
 
-        return objects.prefix(Int(size) / MemoryLayout<AudioObjectID>.stride).compactMap { id in
+        return Array(objects.prefix(Int(size) / MemoryLayout<AudioObjectID>.stride))
+    }
+
+    /// Confirm membership before reading the one known process PID. A stale
+    /// AudioObjectID alone can still return the old PID after daemon reclamation.
+    static func isCurrent(_ process: Self) throws -> Bool {
+        guard try objectIDs().contains(process.id) else { return false }
+        return try processID(for: process.id) == process.pid
+    }
+
+    static func systemSoundProcess() throws -> Self? {
+        for id in try objectIDs() {
+            guard let pid = try? processID(for: id), pid > 0 else { continue }
+            if processName(for: pid) == "systemsoundserverd" {
+                return Self(id: id, pid: pid, name: "systemsoundserverd")
+            }
+        }
+        return nil
+    }
+
+    static func list() throws -> [Self] {
+        return try objectIDs().compactMap { id in
             // A process may exit while the list is being read.
             guard let pid = try? processID(for: id), pid > 0 else { return nil }
             return Self(id: id, pid: pid, name: processName(for: pid))
@@ -51,6 +73,30 @@ struct AudioProcess: Identifiable, Sendable {
         guard pathLength > 0 else { return "未知进程" }
         let executable = String(decoding: path.prefix(Int(pathLength)).prefix { $0 != 0 }, as: UTF8.self)
         return executable.split(separator: "/").last.map(String.init) ?? "未知进程"
+    }
+
+    /// Wake a waiting recovery on system route/process changes. Failed listener
+    /// registration is harmless: the caller also polls at a low frequency.
+    @MainActor
+    static func observeRouteChanges(_ continuation: AsyncStream<Void>.Continuation) -> () -> Void {
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        let queue = DispatchQueue.main
+        let block: AudioObjectPropertyListenerBlock = { _, _ in
+            continuation.yield(())
+        }
+        var registered: [AudioObjectPropertyAddress] = []
+        for selector in [kAudioHardwarePropertyProcessObjectList, kAudioHardwarePropertyDefaultSystemOutputDevice,
+                         kAudioHardwarePropertyDevices] {
+            var address = property(selector)
+            if AudioObjectAddPropertyListenerBlock(system, &address, queue, block) == noErr {
+                registered.append(address)
+            }
+        }
+        return {
+            for var address in registered {
+                AudioObjectRemovePropertyListenerBlock(system, &address, queue, block)
+            }
+        }
     }
 
     static func processID(for id: AudioObjectID) throws -> pid_t {

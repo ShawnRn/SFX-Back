@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 @main
@@ -6,13 +7,22 @@ struct AudioRouteRecoveryRegression {
 
     @MainActor
     static func main() async throws {
-        try await testReconnectAndStopOnOverload()
+        try await testReconnectAndRecoverOnOverload()
+        try await testOverloadRetryBudget()
+        try await testCancelDuringFaultCooldown()
+        try await testManualStopDuringFaultDrain()
         try await testOutputReadinessRetry()
         try await testRecoveryStopsOnStartupError()
         try await testCancelWhileWaiting()
         try await testDrainTimeout()
         try await testManualStopWaitsForHandoff()
         try await testManualStopDoesNotReconnect()
+        try await testDaemonExitAndRestart()
+        try await testIdleStallReconnects()
+        try await testWakeRebuilds()
+        try await testScreenWakeKeepsHealthyTap()
+        try await testWakeWhileWaitingForDaemon()
+        try await testWakeCancellationRemovesListener()
     }
 
     @MainActor
@@ -72,13 +82,14 @@ struct AudioRouteRecoveryRegression {
     }
 
     @MainActor
-    private static func testReconnectAndStopOnOverload() async throws {
+    private static func testReconnectAndRecoverOnOverload() async throws {
         let hardware = FakeHardware()
         let worker = FakeTap([
             .init(pid: 10, device: 100, rate: 48_000),
             .init(pid: 20, device: 200, rate: 44_100),
             .init(pid: 20, device: 200, rate: 48_000),
             .init(pid: 30, device: 200, rate: 48_000),
+            .init(pid: 30, device: 200, rate: 48_000, map: StereoOutputMap(channelCount: 6, preferred: (5, 2))),
             .init(pid: 30, device: 200, rate: 48_000, map: StereoOutputMap(channelCount: 6, preferred: (5, 2)))
         ])
         let model = DiagnosticsModel(worker: worker, hardware: hardware.probe)
@@ -114,17 +125,82 @@ struct AudioRouteRecoveryRegression {
         let pairRebind = await worker.actions()
         precondition(pairRebind == processRebind + [.stop, .start(30, pack)])
 
-        // A DSP fault on an unchanged route must release native audio and stop.
+        // A DSP fault on an unchanged route drains before releasing, then retries.
         guard let status = model.statistics?.replacement else { preconditionFailure("Missing status") }
         status.missedPlaybackDeadline.store(true, ordering: .releasing)
         try await eventually { model.isMonitoring && model.errorMessage?.contains("缓冲中") == true }
         let draining = await worker.actions()
         precondition(draining == pairRebind)
         status.nativeHandoffReady.store(true, ordering: .releasing)
-        try await eventually { !model.isBusy && model.errorMessage != nil }
-        let stopped = await worker.actions()
-        precondition(stopped == pairRebind + [.stop])
-        print("Device, sample rate, process and stereo selection reconnect in order; DSP faults stop replacement.")
+        try await eventually { model.isReconnecting }
+        try await eventually { model.statistics?.replacement != nil && model.statistics?.replacement !== status }
+        let recovered = await worker.actions()
+        precondition(recovered == pairRebind + [.stop, .start(30, pack)])
+        precondition(model.isReplacing && model.errorMessage == nil)
+        model.stop()
+        try await eventually { !model.isBusy }
+        print("Route changes and a DSP fault reconnect in order, after draining native audio.")
+    }
+
+    @MainActor
+    private static func testOverloadRetryBudget() async throws {
+        let hardware = FakeHardware()
+        let worker = FakeTap(Array(repeating: .init(pid: 10, device: 100, rate: 48_000), count: 6))
+        let model = DiagnosticsModel(worker: worker, hardware: hardware.probe)
+        model.startReplacement(pack: pack)
+        for attempt in 0 ... 5 {
+            try await eventually(timeout: .seconds(7)) { model.statistics?.replacement != nil }
+            guard let status = model.statistics?.replacement else { preconditionFailure("Missing status") }
+            status.missedPlaybackDeadline.store(true, ordering: .releasing)
+            status.nativeHandoffReady.store(true, ordering: .releasing)
+            if attempt < 5 {
+                try await eventually { model.isReconnecting }
+                precondition(model.isReplacing)
+            } else {
+                try await eventually { !model.isBusy }
+            }
+        }
+        let actions = await worker.actions()
+        precondition(actions == Array(repeating: [FakeTap.Action.start(10, pack), .stop], count: 6).flatMap { $0 })
+        precondition(model.errorMessage?.contains("连续超时") == true)
+        print("Repeated DSP faults consume the bounded retry budget and leave native audio available.")
+    }
+
+    @MainActor
+    private static func testCancelDuringFaultCooldown() async throws {
+        let hardware = FakeHardware()
+        let worker = FakeTap([.init(pid: 10, device: 100, rate: 48_000)])
+        let model = DiagnosticsModel(worker: worker, hardware: hardware.probe)
+        model.startReplacement(pack: pack)
+        try await eventually { model.statistics?.replacement != nil }
+        let status = model.statistics!.replacement!
+        status.missedPlaybackDeadline.store(true, ordering: .releasing)
+        status.nativeHandoffReady.store(true, ordering: .releasing)
+        try await eventually { model.isReconnecting }
+        model.stop()
+        try await eventually { !model.isBusy }
+        let actions = await worker.actions()
+        precondition(actions == [.start(10, pack), .stop])
+        print("Canceling fault cooldown prevents a new tap from starting.")
+    }
+
+    @MainActor
+    private static func testManualStopDuringFaultDrain() async throws {
+        let hardware = FakeHardware()
+        let worker = FakeTap([.init(pid: 10, device: 100, rate: 48_000)])
+        let model = DiagnosticsModel(worker: worker, hardware: hardware.probe)
+        model.startReplacement(pack: pack)
+        try await eventually { model.statistics?.replacement != nil }
+        let status = model.statistics!.replacement!
+        status.missedPlaybackDeadline.store(true, ordering: .releasing)
+        try await eventually { model.errorMessage?.contains("缓冲中") == true }
+        model.stop()
+        status.nativeHandoffReady.store(true, ordering: .releasing)
+        try await eventually { !model.isBusy }
+        let actions = await worker.actions()
+        precondition(actions == [.start(10, pack), .stop])
+        precondition(model.errorMessage == nil)
+        print("Manual stop during fault drain never reopens the tap.")
     }
 
     @MainActor
@@ -149,7 +225,7 @@ struct AudioRouteRecoveryRegression {
     @MainActor
     private static func testDrainTimeout() async throws {
         let hardware = FakeHardware()
-        let worker = FakeTap([.init(pid: 10, device: 100, rate: 48_000)])
+        let worker = FakeTap(Array(repeating: .init(pid: 10, device: 100, rate: 48_000), count: 2))
         let model = DiagnosticsModel(worker: worker, hardware: hardware.probe)
         model.startReplacement(pack: pack)
         try await eventually { model.statistics?.outputDevice == 100 }
@@ -160,12 +236,15 @@ struct AudioRouteRecoveryRegression {
         // Keep reporting live callbacks but no quiet handoff.
         try await eventually {
             _ = status.renderedFrames.wrappingAdd(512, ordering: .relaxed)
-            return !model.isBusy
+            return model.isReconnecting
         }
+        try await eventually { model.statistics?.replacement != nil && model.statistics?.replacement !== status }
         let actions = await worker.actions()
-        precondition(actions == [.start(10, pack), .stop])
+        precondition(actions == [.start(10, pack), .stop, .start(10, pack)])
         precondition(!status.nativeHandoffReady.load(ordering: .acquiring))
-        print("A continuously occupied fallback releases the tap at the deadline.")
+        model.stop()
+        try await eventually { !model.isBusy }
+        print("A continuously occupied fallback releases at the deadline and recovers.")
     }
 
     @MainActor
@@ -213,8 +292,160 @@ struct AudioRouteRecoveryRegression {
     }
 
     @MainActor
-    private static func eventually(_ predicate: () async -> Bool) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(4))
+    private static func testDaemonExitAndRestart() async throws {
+        let hardware = FakeHardware()
+        let worker = FakeTap([
+            .init(pid: 10, device: 100, rate: 48_000),
+            .init(pid: 20, device: 100, rate: 48_000)
+        ])
+        let model = DiagnosticsModel(worker: worker, hardware: hardware.probe)
+        model.startReplacement(pack: pack)
+        try await eventually { model.statistics?.outputDevice == 100 }
+
+        // The on-demand sound daemon is reclaimed by the system while idle; the tap
+        // is already dead, so it must be released instead of being watched forever.
+        hardware.daemonPresent = false
+        try await eventually {
+            let actions = await worker.actions()
+            return model.isReconnecting && actions == [.start(10, pack), .stop]
+        }
+
+        // A new daemon instance appears on the next sound; rebuild against it.
+        hardware.process = .init(id: 20, pid: 20, name: "systemsoundserverd")
+        hardware.daemonPresent = true
+        try await eventually {
+            model.statistics?.outputDevice == 100 && model.statistics?.sampleRate == 48_000
+        }
+        let rebuilt = await worker.actions()
+        precondition(rebuilt == [.start(10, pack), .stop, .start(20, pack)])
+        precondition(hardware.fullListQueries == 1 && hardware.livenessQueries > 0,
+                     "Only initial refresh should enumerate all audio processes")
+        model.stop()
+        try await eventually { !model.isBusy }
+        print("A reclaimed sound daemon releases the tap; a restarted daemon rebuilds it.")
+    }
+
+    @MainActor
+    private static func testIdleStallReconnects() async throws {
+        let hardware = FakeHardware()
+        let worker = FakeTap([
+            .init(pid: 10, device: 100, rate: 48_000),
+            .init(pid: 10, device: 100, rate: 48_000)
+        ])
+        let model = DiagnosticsModel(worker: worker, hardware: hardware.probe)
+        model.startReplacement(pack: pack)
+        try await eventually { model.statistics?.outputDevice == 100 }
+
+        // Leave renderedFrames untouched: after ~1.8s of silence the aggregate is
+        // treated as stalled and the tap is rebuilt against the same route.
+        try await eventually {
+            let actions = await worker.actions()
+            return actions.count == 3 && model.isMonitoring
+        }
+        let actions = await worker.actions()
+        precondition(actions == [.start(10, pack), .stop, .start(10, pack)])
+        model.stop()
+        try await eventually { !model.isBusy }
+        print("A stalled audio line is rebuilt instead of stopping replacement.")
+    }
+
+    @MainActor
+    private static func testWakeRebuilds() async throws {
+        let hardware = FakeHardware()
+        let worker = FakeTap([
+            .init(pid: 10, device: 100, rate: 48_000),
+            .init(pid: 10, device: 100, rate: 48_000)
+        ])
+        let model = DiagnosticsModel(worker: worker, hardware: hardware.probe)
+        model.startReplacement(pack: pack)
+        try await eventually { model.statistics?.outputDevice == 100 }
+
+        // Simulate the system waking from sleep while monitoring; the line can look
+        // intact while the tap is stale, so a wake must proactively rebuild it.
+        NSWorkspace.shared.notificationCenter.post(
+            name: NSWorkspace.didWakeNotification, object: nil
+        )
+        try await eventually {
+            let actions = await worker.actions()
+            return actions.count == 3 && model.isMonitoring
+        }
+        let actions = await worker.actions()
+        precondition(actions == [.start(10, pack), .stop, .start(10, pack)])
+        model.stop()
+        try await eventually { !model.isBusy }
+        print("Waking from sleep rebuilds a potentially stale tap.")
+    }
+
+    @MainActor
+    private static func testScreenWakeKeepsHealthyTap() async throws {
+        let hardware = FakeHardware()
+        let worker = FakeTap([.init(pid: 10, device: 100, rate: 48_000)])
+        let model = DiagnosticsModel(worker: worker, hardware: hardware.probe)
+        model.startReplacement(pack: pack)
+        try await eventually { model.statistics?.replacement != nil }
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
+        precondition(!model.isReconnecting && model.statistics != nil)
+        let actions = await worker.actions()
+        precondition(actions == [.start(10, pack)])
+        let preloads = await worker.preloadCount()
+        precondition(preloads == 0)
+        model.stop()
+        try await eventually { !model.isBusy }
+        print("Display wake preserves an existing healthy tap.")
+    }
+
+    @MainActor
+    private static func testWakeWhileWaitingForDaemon() async throws {
+        let hardware = FakeHardware()
+        let worker = FakeTap([.init(pid: 10, device: 100, rate: 48_000), .init(pid: 20, device: 100, rate: 48_000)])
+        let model = DiagnosticsModel(worker: worker, hardware: hardware.probe)
+        model.startReplacement(pack: pack)
+        try await eventually { model.statistics?.replacement != nil }
+        hardware.daemonPresent = false
+        try await eventually { model.isReconnecting && hardware.changeSignal != nil }
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
+        try await eventually { await worker.preloadCount() == 1 }
+        // No tap is opened until a compatible device and actual audio process exist.
+        let released = await worker.actions()
+        precondition(released == [.start(10, pack), .stop])
+        hardware.process = .init(id: 20, pid: 20, name: "systemsoundserverd")
+        hardware.daemonPresent = true
+        hardware.changeSignal?.yield(())
+        try await eventually { model.statistics?.replacement != nil }
+        let actions = await worker.actions()
+        precondition(actions == released + [.start(20, pack)])
+        precondition(hardware.changeSignal == nil)
+        let preloads = await worker.preloadCount()
+        precondition(preloads == 1)
+        model.stop()
+        try await eventually { !model.isBusy }
+        print("Wake during daemon recovery requests one preload and rebinds on a route signal.")
+    }
+
+    @MainActor
+    private static func testWakeCancellationRemovesListener() async throws {
+        let hardware = FakeHardware()
+        let worker = FakeTap([.init(pid: 10, device: 100, rate: 48_000)])
+        let model = DiagnosticsModel(worker: worker, hardware: hardware.probe)
+        model.startReplacement(pack: pack)
+        try await eventually { model.statistics?.replacement != nil }
+        hardware.daemonPresent = false
+        try await eventually { model.isReconnecting && hardware.changeSignal != nil }
+        model.stop()
+        try await eventually { !model.isBusy }
+        precondition(hardware.changeSignal == nil)
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
+        let preloads = await worker.preloadCount()
+        precondition(preloads == 0)
+        let actions = await worker.actions()
+        precondition(actions == [.start(10, pack), .stop])
+        print("Cancellation unregisters route notifications and subsequent wake does not preload.")
+    }
+
+    @MainActor
+    private static func eventually(timeout: Duration = .seconds(4), _ predicate: () async -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: timeout)
         while !(await predicate()) {
             guard ContinuousClock.now < deadline else {
                 throw CocoaError(.featureUnsupported, userInfo: [NSLocalizedDescriptionKey: "Expected route transition timed out"])
@@ -228,17 +459,31 @@ struct AudioRouteRecoveryRegression {
         var output = DiagnosticsModel.OutputRoute(id: 100, rate: 48_000)
         var process = AudioProcess(id: 10, pid: 10, name: "systemsoundserverd")
         var isCompatible = true
+        /// Toggled off to model the on-demand sound daemon being reclaimed while idle.
+        var daemonPresent = true
+        var changeSignal: AsyncStream<Void>.Continuation?
+        var fullListQueries = 0
+        var livenessQueries = 0
 
         var probe: DiagnosticsModel.HardwareProbe {
             .init(
-                processes: { [self] in [process] },
-                processID: { [self] id in
-                    guard id == process.id else { throw CocoaError(.fileNoSuchFile) }
-                    return process.pid
+                processes: { [self] in
+                    fullListQueries += 1
+                    return daemonPresent ? [process] : []
+                },
+                systemProcess: { [self] in daemonPresent ? process : nil },
+                isProcessCurrent: { [self] expected in
+                    livenessQueries += 1
+                    return daemonPresent && process.id == expected.id && process.pid == expected.pid
                 },
                 output: { [self] compatibleOnly in
                     if compatibleOnly && !isCompatible { throw CocoaError(.featureUnsupported) }
                     return output
+                },
+                observeChanges: { [self] signal in
+                    precondition(changeSignal == nil, "Duplicate listeners")
+                    changeSignal = signal
+                    return { [self] in changeSignal = nil }
                 }
             )
         }
@@ -261,6 +506,7 @@ struct AudioRouteRecoveryRegression {
         private var pending: [Request]
         private var history: [Action] = []
         private var active = false
+        private var preloads = 0
 
         init(_ requests: [Request]) {
             pending = requests
@@ -289,6 +535,8 @@ struct AudioRouteRecoveryRegression {
             active = false
         }
 
+        func prepareSystemSounds() { preloads += 1 }
+        func preloadCount() -> Int { preloads }
         func actions() -> [Action] { history }
     }
 }

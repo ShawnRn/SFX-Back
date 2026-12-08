@@ -1,9 +1,26 @@
+import AudioToolbox
 import CoreAudio
 import Dispatch
 import Foundation
+import OSLog
 
 struct SystemSoundOutputNotReady: LocalizedError {
     var errorDescription: String? { "系统音效输出尚未就绪，已保留原声。" }
+}
+
+/// Owned by the tap worker; contains immutable decoded reference/replacement
+/// data only. Each new pipeline builds independent matching and timing state.
+struct InterfaceSoundRulesCache {
+    private var entry: (pack: URL, rate: Double, rules: InterfaceSoundRules)?
+
+    mutating func rules(for pack: URL, sampleRate: Double) throws -> InterfaceSoundRules {
+        if let entry, entry.pack == pack, entry.rate == sampleRate { return entry.rules }
+        let rules = try InterfaceSoundRules(pack: pack, sampleRate: sampleRate)
+        entry = (pack, sampleRate, rules)
+        return rules
+    }
+
+    mutating func clear() { entry = nil }
 }
 
 final class ProcessTap {
@@ -20,9 +37,9 @@ final class ProcessTap {
     private var started = false
     private var pendingReplacement: (description: CATapDescription, pipeline: InterfaceAudioPipeline)?
 
-    init(process: AudioProcess, replacementPack: URL?) throws {
+    init(process: AudioProcess, replacementPack: URL?, rulesCache: inout InterfaceSoundRulesCache) throws {
         do {
-            try start(process: process, replacementPack: replacementPack)
+            try start(process: process, replacementPack: replacementPack, rulesCache: &rulesCache)
         } catch {
             stop()
             throw error
@@ -33,7 +50,7 @@ final class ProcessTap {
         stop()
     }
 
-    private func start(process: AudioProcess, replacementPack: URL?) throws {
+    private func start(process: AudioProcess, replacementPack: URL?, rulesCache: inout InterfaceSoundRulesCache) throws {
         guard try AudioProcess.processID(for: process.id) == process.pid else {
             throw CocoaError(.featureUnsupported, userInfo: [
                 NSLocalizedDescriptionKey: "进程已变化，请刷新列表后重试。"
@@ -77,7 +94,7 @@ final class ProcessTap {
             guard format.mChannelsPerFrame == 2, (8_000 ... 192_000).contains(format.mSampleRate) else {
                 throw CocoaError(.featureUnsupported)
             }
-            return InterfaceSoundRouter(rules: try InterfaceSoundRules(pack: pack, sampleRate: format.mSampleRate))
+            return InterfaceSoundRouter(rules: try rulesCache.rules(for: pack, sampleRate: format.mSampleRate))
         }
         replacement = router?.status
 
@@ -201,6 +218,13 @@ struct TapStatistics: Sendable {
 protocol ProcessTapSession: Actor {
     func start(process: AudioProcess, replacementPack: URL?) async throws -> TapStatistics
     func stop()
+    func discardCachedRules()
+    func prepareSystemSounds()
+}
+
+extension ProcessTapSession {
+    func discardCachedRules() {}
+    func prepareSystemSounds() {}
 }
 
 actor ProcessTapWorker: ProcessTapSession {
@@ -209,10 +233,24 @@ actor ProcessTapWorker: ProcessTapSession {
     nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
 
     private var tap: ProcessTap?
+    private var rulesCache = InterfaceSoundRulesCache()
+
+    func discardCachedRules() { rulesCache.clear() }
+
+    /// Register a native short sound once on wake, without playing it. This
+    /// requests ordinary System Sound resources, but service launch is not guaranteed.
+    func prepareSystemSounds() {
+        let url = InterfaceSoundRules.systemFolder.appending(path: "system/Screen Capture.aif")
+        var sound: SystemSoundID = 0
+        let status = AudioServicesCreateSystemSoundID(url as CFURL, &sound)
+        if status == noErr { AudioServicesDisposeSystemSoundID(sound) }
+        Logger(subsystem: "com.shawnrain.sfxback", category: "InterfaceSounds")
+            .notice("Wake sound registration (no playback) returned \(status)")
+    }
 
     func start(process: AudioProcess, replacementPack: URL?) async throws -> TapStatistics {
         try Task.checkCancellation()
-        let tap = try ProcessTap(process: process, replacementPack: replacementPack)
+        let tap = try ProcessTap(process: process, replacementPack: replacementPack, rulesCache: &rulesCache)
         do {
             try await tap.activateReplacement()
         } catch {

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Observation
 import OSLog
@@ -13,11 +14,15 @@ final class DiagnosticsModel {
 
     struct HardwareProbe {
         let processes: () throws -> [AudioProcess]
-        let processID: (AudioProcess.ID) throws -> Int32
+        let systemProcess: () throws -> AudioProcess?
+        let isProcessCurrent: (AudioProcess) throws -> Bool
         let output: (_ compatibleOnly: Bool) throws -> OutputRoute
+        var observeChanges: @MainActor (AsyncStream<Void>.Continuation) -> (() -> Void) = { _ in {} }
 
         @MainActor static let live = Self(
-            processes: AudioProcess.list, processID: AudioProcess.processID,
+            processes: AudioProcess.list,
+            systemProcess: AudioProcess.systemSoundProcess,
+            isProcessCurrent: AudioProcess.isCurrent,
             output: { compatibleOnly in
                 if compatibleOnly {
                     let output = try SystemSoundOutput()
@@ -30,7 +35,8 @@ final class DiagnosticsModel {
                     id: id, rate: try SystemSoundOutput.sampleRate(of: id),
                     map: try? SystemSoundOutput.stereoMap(of: id)
                 )
-            }
+            },
+            observeChanges: AudioProcess.observeRouteChanges
         )
     }
 
@@ -47,14 +53,25 @@ final class DiagnosticsModel {
         case idle, starting, reconnecting, canceling, monitoring(TapStatistics), stopping
     }
 
+    /// Consecutive fault-triggered rebuilds allowed before giving up. A session that
+    /// stays healthy resets the budget, so isolated faults keep recovering.
+    private static let maximumFaultReconnects = 5
+    private static let healthySessionReset: Duration = .seconds(60)
+
     private let logger = Logger(subsystem: "com.shawnrain.sfxback", category: "InterfaceSounds")
     private let worker: any ProcessTapSession
     private let hardware: HardwareProbe
     private var state = State.idle
     private var reportingReplacementError = false
     private var manualStopDeadline: ContinuousClock.Instant?
+    @ObservationIgnored private var activePack: URL?
+    @ObservationIgnored private var consecutiveFaultReconnects = 0
+    @ObservationIgnored private var monitoringStartedAt: ContinuousClock.Instant?
     @ObservationIgnored private var startupTask: Task<Void, Never>?
     @ObservationIgnored private var supervision: Task<Void, Never>?
+    @ObservationIgnored private var recoverySignal: AsyncStream<Void>.Continuation?
+    @ObservationIgnored private var wakePreloadRequested = false
+    @ObservationIgnored private var lastWakeRequest: ContinuousClock.Instant?
     private(set) var isReplacing = false
     private(set) var processes: [AudioProcess] = []
     private(set) var errorMessage: String?
@@ -65,6 +82,23 @@ final class DiagnosticsModel {
     init(worker: any ProcessTapSession = ProcessTapWorker(), hardware: HardwareProbe = .live) {
         self.worker = worker
         self.hardware = hardware
+        // Sleep can leave the aggregate running with a dead tap; rebuild after wake.
+        // The model lives for the app session and the block captures self weakly,
+        // so the observer needs no explicit removal.
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleWake(systemWake: true)
+            }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleWake(systemWake: false)
+            }
+        }
     }
 
     var isBusy: Bool {
@@ -135,32 +169,44 @@ final class DiagnosticsModel {
         guard !isBusy else { return }
         reportingReplacementError = replacementPack != nil
         isReplacing = replacementPack != nil
+        activePack = replacementPack
+        wakePreloadRequested = false
+        lastWakeRequest = nil
+        consecutiveFaultReconnects = 0
+        monitoringStartedAt = nil
         state = .starting
         manualStopDeadline = nil
         errorMessage = nil
         startupTask = Task {
             defer { startupTask = nil }
             do {
+                await worker.discardCachedRules()
+                try Task.checkCancellation()
                 let statistics = try await worker.start(process: process, replacementPack: replacementPack)
                 if case .canceling = state {
                     await worker.stop()
+                    await worker.discardCachedRules()
                     state = .idle
                     isReplacing = false
+                    activePack = nil
                 } else {
                     startMonitoring(statistics, process: process, pack: replacementPack)
                 }
             } catch {
+                await worker.discardCachedRules()
                 if case .starting = state {
                     errorMessage = error.localizedDescription
                 }
                 state = .idle
                 isReplacing = false
+                activePack = nil
             }
         }
     }
 
     private func startMonitoring(_ statistics: TapStatistics, process: AudioProcess, pack: URL?) {
         state = .monitoring(statistics)
+        monitoringStartedAt = ContinuousClock.now
         if let status = statistics.replacement, let output = statistics.outputDevice, let pack {
             watchReplacement(
                 status: status, output: OutputRoute(id: output, rate: statistics.sampleRate, map: statistics.outputMap),
@@ -186,6 +232,20 @@ final class DiagnosticsModel {
                 let frames = status.renderedFrames.load(ordering: .relaxed)
                 idleTicks = frames == lastFrames ? idleTicks + 1 : 0
                 lastFrames = frames
+                // Reset the fault budget only after a healthy, advancing session.
+                if idleTicks != 0 || status.missedPlaybackDeadline.load(ordering: .acquiring)
+                    || status.incompatibleBuffers.load(ordering: .relaxed) {
+                    monitoringStartedAt = nil
+                } else {
+                    let now = ContinuousClock.now
+                    if let started = monitoringStartedAt {
+                        if now >= started.advanced(by: Self.healthySessionReset) {
+                            consecutiveFaultReconnects = 0
+                        }
+                    } else {
+                        monitoringStartedAt = now
+                    }
+                }
                 let discontinuities = status.inputDiscontinuities.load(ordering: .relaxed)
                 if discontinuities != loggedDiscontinuities {
                     logger.notice("System audio sample clock discontinuities: \(discontinuities)")
@@ -203,10 +263,14 @@ final class DiagnosticsModel {
                     loggedCount = count
                 }
                 let current = try? hardware.output(false)
+                // The sound daemon is launched on demand and reclaimed by JETSAM when idle.
+                // A stale AudioObjectID keeps reporting its old PID, so liveness must come
+                // from the current process list: absence means the tap is already dead.
+                let processIsCurrent = (try? hardware.isProcessCurrent(process)) == true
                 if current?.id != output.id
                     || current?.map != output.map
                     || current.map({ abs($0.rate - output.rate) < 0.5 }) != true
-                    || (try? hardware.processID(process.id)) != process.pid {
+                    || !processIsCurrent {
                     if manualStopDeadline != nil {
                         finishStopping()
                     } else {
@@ -227,14 +291,31 @@ final class DiagnosticsModel {
                     if status.nativeHandoffReady.load(ordering: .acquiring)
                         || status.incompatibleBuffers.load(ordering: .relaxed)
                         || now >= deadline {
-                        errorMessage = "音效处理超过回放时间，已恢复系统原声。"
+                        if manualStopDeadline == nil {
+                            if rebuildAfterFault(pack: pack) { return }
+                            errorMessage = "音效处理连续超时，已恢复系统原声。请在系统负载降低后重新启用。"
+                        } else {
+                            errorMessage = nil
+                        }
                         finishStopping()
                         return
                     }
                     continue
                 }
-                if status.incompatibleBuffers.load(ordering: .relaxed) || idleTicks >= 6 {
+                if status.incompatibleBuffers.load(ordering: .relaxed) {
                     errorMessage = "系统音效线路已变化或回放中断，已恢复系统原声。"
+                    finishStopping()
+                    return
+                }
+                // The aggregate stopped delivering callbacks. Rebuild instead of giving
+                // up, unless a manual stop is draining or the retry budget is spent.
+                if idleTicks >= 6 {
+                    if manualStopDeadline == nil {
+                        if rebuildAfterFault(pack: pack) {
+                            return
+                        }
+                        errorMessage = "音频线路反复中断，已停止自动替换，请手动重新启用。"
+                    }
                     finishStopping()
                     return
                 }
@@ -247,14 +328,61 @@ final class DiagnosticsModel {
         }
     }
 
-    private func reconnect(pack: URL) {
+    /// Reconnects after a recoverable fault unless the retry budget is exhausted.
+    /// Returns true when a rebuild was started.
+    private func rebuildAfterFault(pack: URL) -> Bool {
+        guard consecutiveFaultReconnects < Self.maximumFaultReconnects else { return false }
+        consecutiveFaultReconnects += 1
+        let attempt = consecutiveFaultReconnects
+        let delay = Duration.milliseconds(min(500 * (1 << (attempt - 1)), 5_000))
+        logger.notice("Audio processing fault; releasing the tap before retry (attempt \(attempt))")
+        errorMessage = "已恢复系统原声，稍后自动重试。"
+        reconnect(pack: pack, cooldown: delay)
+        return true
+    }
+
+    private func handleWake(systemWake: Bool) {
+        guard let pack = activePack else { return }
+        if case .monitoring = state {
+            // A wake must not reopen a tap the user is already stopping.
+            if manualStopDeadline != nil {
+                finishStopping()
+                return
+            }
+            // Screen-only wake should not interrupt a healthy tap. If the
+            // system service disappeared while the display was asleep, recover.
+            if !systemWake, (try? hardware.systemProcess()) != nil {
+                return
+            }
+            requestWakePreload()
+            reconnect(pack: pack)
+        } else if case .reconnecting = state {
+            // The service may already have been reclaimed while the screen slept.
+            requestWakePreload()
+            recoverySignal?.yield(())
+        }
+    }
+
+    private func requestWakePreload() {
+        let now = ContinuousClock.now
+        // Screen and system wake notifications can arrive together.
+        guard lastWakeRequest.map({ $0.duration(to: now) >= .seconds(2) }) ?? true else { return }
+        lastWakeRequest = now
+        wakePreloadRequested = true
+    }
+
+    private func reconnect(pack: URL, cooldown: Duration = .zero) {
+        supervision?.cancel()
         supervision = nil
         state = .reconnecting
-        logger.notice("System audio route changed; releasing the previous tap before reconnecting")
+        logger.notice("Releasing the previous tap; waiting for a compatible audio path")
         startupTask = Task {
             defer { startupTask = nil }
             await worker.stop()
             do {
+                if cooldown > .zero {
+                    try await Task.sleep(for: cooldown)
+                }
                 var retryDelay = Duration.milliseconds(500)
                 while true {
                     let candidate = try await waitForOutput()
@@ -276,38 +404,69 @@ final class DiagnosticsModel {
                     }
                 }
             } catch {
+                await worker.discardCachedRules()
                 if case .reconnecting = state {
                     errorMessage = error.localizedDescription
                 }
                 state = .idle
                 isReplacing = false
+                activePack = nil
             }
         }
     }
 
     private func waitForOutput() async throws -> RecoveryCandidate {
-        var previous: RecoveryCandidate?
-        while true {
-            try Task.checkCancellation()
-            if let route = try? hardware.output(true),
-               (8_000 ... 192_000).contains(route.rate),
-               let process = (try? hardware.processes())?.first(where: { $0.name == "systemsoundserverd" }) {
-                let candidate = RecoveryCandidate(output: route, process: process)
-                if candidate == previous { return candidate }
-                previous = candidate
-            } else {
-                previous = nil
-            }
-            try await Task.sleep(for: .milliseconds(200))
+        let (events, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        recoverySignal = signal
+        let removeListeners = hardware.observeChanges(signal)
+        // Property notifications provide the fast path. Keep a low-frequency
+        // fallback for devices/processes that don't deliver a notification.
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + .milliseconds(200), repeating: .milliseconds(200))
+        timer.setEventHandler { signal.yield(()) }
+        timer.activate()
+        defer {
+            timer.cancel()
+            removeListeners()
+            signal.finish()
+            recoverySignal = nil
         }
+        signal.yield(())
+        for await _ in events {
+            try Task.checkCancellation()
+            if wakePreloadRequested {
+                wakePreloadRequested = false
+                if (try? hardware.systemProcess()) == nil {
+                    await worker.prepareSystemSounds()
+                    try Task.checkCancellation()
+                }
+            }
+            if let candidate = recoveryCandidate() {
+                // Still require two consistent readings. Do not wait an entire
+                // polling interval once the system reports a usable route.
+                try await Task.sleep(for: .milliseconds(50))
+                if recoveryCandidate() == candidate { return candidate }
+            }
+        }
+        throw CancellationError()
+    }
+
+    private func recoveryCandidate() -> RecoveryCandidate? {
+        // Avoid querying stream/format properties while the daemon is absent.
+        guard let process = try? hardware.systemProcess(),
+              let route = try? hardware.output(true),
+              (8_000 ... 192_000).contains(route.rate) else { return nil }
+        return RecoveryCandidate(output: route, process: process)
     }
 
     func stop() {
         switch state {
         case .starting, .reconnecting:
+            errorMessage = nil
             state = .canceling
             startupTask?.cancel()
         case let .monitoring(statistics):
+            errorMessage = nil
             guard let status = statistics.replacement else {
                 finishStopping()
                 return
@@ -326,9 +485,12 @@ final class DiagnosticsModel {
         supervision?.cancel()
         supervision = nil
         manualStopDeadline = nil
+        activePack = nil
+        consecutiveFaultReconnects = 0
         state = .stopping
         Task {
             await worker.stop()
+            await worker.discardCachedRules()
             state = .idle
             isReplacing = false
         }

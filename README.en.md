@@ -8,6 +8,8 @@ SFX Back is a macOS menu bar app that replaces sounds for screenshots, Finder op
 
 The current build targets **Apple silicon Macs** running **macOS 27.0 or later**. Local builds use Xcode 27.2.
 
+Developer previews are available in [GitHub Releases](https://github.com/ShawnRn/SFX-Back/releases). The current download is ad-hoc signed and has not been notarized by Apple; macOS may refuse to run it. If so, we recommend building from source in Xcode. Sound packs are not distributed with the app.
+
 1. Open `SFX-Back-0.1.0-arm64.dmg` and drag **SFX Back** to **Applications**.
 2. Open the app, choose a sound pack folder in **Overview (概览)**, and turn on **Automatic replacement (自动替换)**.
 3. If macOS asks, allow system audio recording for SFX Back. Replacement continues in the menu bar after you close the window. You can stop it from Overview or the menu bar.
@@ -36,7 +38,7 @@ For the default alert alone, open an AIFF file in **Sound Library (音效库)** 
 | Siri | Start, short start, cancel, and confirmation samples. Sample matching has been tested. Live Siri audio routing remains to be verified |
 | Default alert | Set a selected AIFF as the macOS alert and restore the previous alert at any time |
 
-Unrecognized sounds continue to play. After an output device changes, the app lets native audio through until a compatible output is ready. **Advanced Tools (高级工具)** includes optional same-volume file-move playback and audio diagnostics. Rapid desktop operations and additional output devices are still being tested. See the [development plan (Chinese)](PLAN.md).
+Unrecognized sounds continue to play. After an output device changes, the app lets native audio through until a compatible output is ready. If the system sound process is reclaimed, the audio line stalls or processing misses a playback deadline, the app releases and rebuilds the replacement automatically. Processing faults use progressively longer retry delays; if five consecutive retries fail, native audio is preserved and the app asks the user to enable replacement manually. **Advanced Tools (高级工具)** includes optional same-volume file-move playback and audio diagnostics. Rapid desktop operations and additional output devices are still being tested. See the [development plan (Chinese)](PLAN.md).
 
 ## Custom mappings
 

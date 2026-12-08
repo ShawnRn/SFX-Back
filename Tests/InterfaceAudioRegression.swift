@@ -68,6 +68,7 @@ struct InterfaceAudioRegression {
             testRecognizedOnset(rules: rules, sampleRate: rate)
             try testSiriSamples(rules: rules, sampleRate: rate)
             testPipeline(rules: rules, sampleRate: rate)
+            testTimedWorker(rules: rules, sampleRate: rate)
             testPartialDeadlineFallback(rules: rules, sampleRate: rate)
             testFallbackDrain(rules: rules, sampleRate: rate)
             testMultichannelOutput(rules: rules, sampleRate: rate, stallWorker: false)
@@ -468,6 +469,51 @@ struct InterfaceAudioRegression {
                 print(Int(sampleRate), outputChannels, "output channels;",
                       stallWorker ? "worker stall kept the raw timeline" : "ring wrap preserved every frame")
             }
+        }
+    }
+
+    private static func testTimedWorker(rules: InterfaceSoundRules, sampleRate: Double) {
+        guard let screenshot = rules.rules.first(where: { $0.name == "截屏" }) else {
+            fatalError("The timer regression needs the screenshot sample.")
+        }
+        for blockSize in [128, 512] {
+            let prefix = Int(sampleRate * 0.3)
+            var source = Array(repeating: Frame(), count: prefix) + screenshot.original
+                + Array(repeating: Frame(), count: Int(sampleRate * 0.6))
+            let extra = (blockSize - source.count % blockSize) % blockSize
+            source += Array(repeating: Frame(), count: extra)
+            let expected = source.map(InterfaceSoundRouter(rules: rules).process)
+            let pipeline = InterfaceAudioPipeline(
+                router: InterfaceSoundRouter(rules: rules), sampleRate: sampleRate,
+                bufferFrames: blockSize, outputMap: .stereo
+            )
+            let interval = InterfaceAudioPipeline.pollIntervalMicroseconds(sampleRate: sampleRate, bufferFrames: blockSize)
+            precondition((1_000 ... 4_000).contains(interval))
+            var input = Array(repeating: Float(0), count: 2 * blockSize)
+            var output = input
+            render(pipeline, input: &input, output: &output, channels: 2)
+            precondition(pipeline.isOutputReady)
+            pipeline.start()
+            pipeline.activate()
+            for begin in stride(from: 0, to: source.count, by: blockSize) {
+                for index in 0 ..< blockSize {
+                    let frame = source[begin + index]
+                    input[2 * index] = frame.left
+                    input[2 * index + 1] = frame.right
+                }
+                render(pipeline, input: &input, output: &output, channels: 2)
+                precondition(!pipeline.status.missedPlaybackDeadline.load(ordering: .acquiring),
+                             "Timed worker missed a deadline with \(blockSize) frames")
+                for index in 0 ..< blockSize {
+                    let position = begin + index - pipeline.latencyFrames
+                    let frame = position < 0 ? Frame() : expected[position + rules.lookAhead]
+                    precondition(output[2 * index] == frame.left && output[2 * index + 1] == frame.right,
+                                 "Timed worker altered the playback timeline")
+                }
+                Thread.sleep(forTimeInterval: Double(blockSize) / sampleRate)
+            }
+            precondition(pipeline.status.replacements.load(ordering: .relaxed) == 1)
+            print(Int(sampleRate), blockSize, "frame timed worker; \(interval) us polling preserved exact playback after silence")
         }
     }
 

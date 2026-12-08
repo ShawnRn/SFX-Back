@@ -46,6 +46,7 @@ final class InterfaceAudioPipeline: @unchecked Sendable {
     private let outputMap: StereoOutputMap
     private let outputBufferLayout: [Int]?
     private let transitionFrames: Int
+    private let workerIntervalMicroseconds: Int
     private let outputReady = Atomic<Bool>(false)
     private let activated = Atomic<Bool>(false)
     private let raw: UnsafeMutablePointer<Frame>
@@ -73,6 +74,9 @@ final class InterfaceAudioPipeline: @unchecked Sendable {
         self.outputMap = outputMap
         self.outputBufferLayout = outputBufferLayout
         transitionFrames = max(1, Int(sampleRate * 0.002))
+        // Target two polls per HAL buffer, bounded to 1–4 ms.
+        // The 65 ms processing reserve and output timeline are unchanged.
+        workerIntervalMicroseconds = Self.pollIntervalMicroseconds(sampleRate: sampleRate, bufferFrames: bufferFrames)
         status = router.status
         latencyFrames = router.lookAhead + max(Int(sampleRate * 0.065), bufferFrames * 3)
         raw = .allocate(capacity: Self.capacity)
@@ -85,9 +89,14 @@ final class InterfaceAudioPipeline: @unchecked Sendable {
 
     func activate() { activated.store(true, ordering: .releasing) }
 
+    static func pollIntervalMicroseconds(sampleRate: Double, bufferFrames: Int) -> Int {
+        max(1_000, min(4_000, Int(Double(bufferFrames) * 500_000 / sampleRate)))
+    }
+
     func start() {
         let timer = DispatchSource.makeTimerSource(queue: controlQueue)
-        timer.schedule(deadline: .now(), repeating: .milliseconds(1), leeway: .microseconds(250))
+        timer.schedule(deadline: .now(), repeating: .microseconds(workerIntervalMicroseconds),
+                       leeway: .microseconds(min(500, workerIntervalMicroseconds / 4)))
         timer.setEventHandler { [weak self] in self?.processAvailable() }
         self.timer = timer
         timer.activate()

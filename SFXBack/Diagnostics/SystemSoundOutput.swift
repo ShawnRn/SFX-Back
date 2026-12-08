@@ -32,7 +32,9 @@ struct SystemSoundOutput: Sendable {
 
         // The physical device must contribute only playback streams to the aggregate.
         guard try Self.streamChannels(of: id, scope: kAudioObjectPropertyScopeInput) == 0 else {
-            throw Self.unsupported()
+            throw CocoaError(.featureUnsupported, userInfo: [
+                NSLocalizedDescriptionKey: "当前输出设备带有录音流，无法加入系统音效替换。已保留系统原声。"
+            ])
         }
         channelMap = try Self.stereoMap(of: id)
         if channelMap.channelCount > 2 {
