@@ -23,6 +23,36 @@ struct AudioRouteRecoveryRegression {
         try await testScreenWakeKeepsHealthyTap()
         try await testWakeWhileWaitingForDaemon()
         try await testWakeCancellationRemovesListener()
+        try await testColdEnableWaitsForDaemon()
+    }
+
+    @MainActor
+    private static func testColdEnableWaitsForDaemon() async throws {
+        for cancel in [false, true] {
+            let hardware = FakeHardware()
+            hardware.daemonPresent = false
+            let requests: [FakeTap.Request] = cancel ? [] : [.init(pid: 10, device: 100, rate: 48_000)]
+            let worker = FakeTap(requests)
+            let model = DiagnosticsModel(worker: worker, hardware: hardware.probe)
+            model.startReplacement(pack: pack)
+            try await eventually { await worker.preloadCount() == 1 }
+            precondition(model.isReplacing && model.isReconnecting)
+            if cancel {
+                model.stop()
+                try await eventually { !model.isBusy }
+                let actions = await worker.actions()
+                precondition(actions.isEmpty && hardware.changeSignal == nil)
+            } else {
+                hardware.daemonPresent = true
+                hardware.changeSignal?.yield(())
+                try await eventually { model.statistics?.replacement != nil }
+                let actions = await worker.actions()
+                precondition(actions == [.start(10, pack)])
+                model.stop()
+                try await eventually { !model.isBusy }
+            }
+        }
+        print("Cold enable preloads and waits for the daemon, or cancels without opening a tap.")
     }
 
     @MainActor

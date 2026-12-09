@@ -2,24 +2,24 @@
 
 简体中文 · [English](README.en.md)
 
-SFX Back 是一个 macOS 菜单栏 App，可以用你提供的经典音效替换新版 macOS 的截屏、访达文件操作和废纸篓等声音，也可以单独更换 macOS 的默认提示音。
+SFX Back 是一个 macOS 菜单栏 App，可以用内置的原创复古音效或你自备的音效包，替换截屏、访达文件操作和废纸篓等声音，也可以单独更换 macOS 的默认提示音。
 
 ## 安装和使用
 
 当前构建面向 **Apple 芯片 Mac**，最低系统版本为 **macOS 27.0**。本地构建使用 Xcode 27.2。
 
-[GitHub Releases](https://github.com/ShawnRn/SFX-Back/releases) 提供开发预览版。当前下载包为 ad-hoc 签名，尚未通过 Apple 公证；macOS 可能拒绝运行，此时推荐从源码使用 Xcode 构建。音效包需自行准备，不随 App 分发。
+下载 [v0.1.1 开发预览版](https://github.com/ShawnRn/SFX-Back/releases/tag/v0.1.1)。当前下载包为 ad-hoc 签名，尚未通过 Apple 公证；macOS 可能拒绝运行，此时推荐从源码使用 Xcode 构建。
 
-1. 打开 `SFX-Back-0.1.0-arm64.dmg`，把 **SFX Back** 拖入「应用程序」。
-2. 打开 App，在「概览」选择一个音效包文件夹，然后打开「自动替换」。
+1. 打开 `SFX-Back-0.1.1-arm64.dmg`，把 **SFX Back** 拖入「应用程序」。
+2. 打开 App，在「概览」打开「自动替换」，无需先导入音效包。升级会保留仍可访问的自选音效包。
 3. 如果 macOS 询问，允许 SFX Back「仅系统录音」。关闭窗口后，替换仍会在菜单栏运行。可随时从「概览」或菜单栏停用。
 4. 在「支持的场景」查看当前音效包的映射。「音效库」可以试听单个文件、设置系统提示音或恢复原提示音。
 
 通常只有启用界面音效替换或主动开始音频诊断时，App 才会发起系统录音授权检查。它通过 Core Audio 在内存中识别系统音效。诊断窗口只显示音频电平和计数。
 
-## 准备音效包
+## 可选：导入自己的音效包
 
-App 和 DMG 均需另选本地音效素材。从可访问的 macOS Catalina 系统卷复制下列两个目录，再在 App 中选择包含它们的父文件夹。保留 `SystemSounds` 里的子目录和文件名，后者用于自动匹配。
+[内置复古音效包](SFXBack/Resources/RetroSoundPack/PROVENANCE.md)为原创合成，不是 Apple 原版。若要换用自己可访问的 macOS Catalina 原版，可从系统卷复制下列两个目录，再点击「导入…」选择包含它们的父文件夹。保留 `SystemSounds` 里的子目录和文件名，后者用于自动匹配。随时可点击「使用内置包」切回；更换后下一次启用自动替换时生效。
 
 | 来源目录 | 放到音效包中 |
 | --- | --- |

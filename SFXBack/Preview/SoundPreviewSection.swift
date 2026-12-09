@@ -5,9 +5,12 @@ import UniformTypeIdentifiers
 
 struct SoundPreviewSection: View {
     let pack: SoundPack?
+    let packName: String?
     let alertReplacement: AlertReplacement
     let packError: String?
     let choosePack: () -> Void
+    let canRestoreBuiltIn: Bool
+    let restoreBuiltIn: () -> Void
     @Binding var selectedPackSound: URL?
     @Binding var singleSound: URL?
 
@@ -23,11 +26,14 @@ struct SoundPreviewSection: View {
         Group {
             Section("试听") {
                 LabeledContent("音效包") {
-                    if let pack {
-                        Text(pack.folder.lastPathComponent).foregroundStyle(.secondary)
+                    if let packName {
+                        Text(packName).foregroundStyle(.secondary)
                     }
-                    Button(pack == nil ? "选择…" : "更换…", action: choosePack)
-                        .accessibilityLabel(pack == nil ? "选择音效包" : "更换音效包")
+                    if canRestoreBuiltIn {
+                        Button("使用内置包", action: restoreBuiltIn)
+                    }
+                    Button("导入…", action: choosePack)
+                        .accessibilityLabel("导入音效包")
                 }
                 if let packError {
                     Label(packError, systemImage: "exclamationmark.circle").foregroundStyle(.secondary)

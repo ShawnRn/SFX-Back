@@ -157,16 +157,20 @@ final class DiagnosticsModel {
         guard !isBusy else { return }
         refresh()
         reportingReplacementError = true
+        guard errorMessage == nil else { return }
         guard let process = processes.first(where: { $0.name == "systemsoundserverd" }) else {
-            errorMessage = "系统音效进程尚未出现。请先触发一次系统提示音。"
+            // Fresh sessions may not have played any system sounds yet. Keep
+            // the explicit enable request and use the cancellable recovery path.
+            prepareStart(replacementPack: pack)
+            requestWakePreload()
+            reconnect(pack: pack, releasingCurrentTap: false)
             return
         }
         selectedProcessID = process.id
         start(process: process, replacementPack: pack)
     }
 
-    private func start(process: AudioProcess, replacementPack: URL?) {
-        guard !isBusy else { return }
+    private func prepareStart(replacementPack: URL?) {
         reportingReplacementError = replacementPack != nil
         isReplacing = replacementPack != nil
         activePack = replacementPack
@@ -174,9 +178,14 @@ final class DiagnosticsModel {
         lastWakeRequest = nil
         consecutiveFaultReconnects = 0
         monitoringStartedAt = nil
-        state = .starting
         manualStopDeadline = nil
         errorMessage = nil
+    }
+
+    private func start(process: AudioProcess, replacementPack: URL?) {
+        guard !isBusy else { return }
+        prepareStart(replacementPack: replacementPack)
+        state = .starting
         startupTask = Task {
             defer { startupTask = nil }
             do {
@@ -371,15 +380,24 @@ final class DiagnosticsModel {
         wakePreloadRequested = true
     }
 
-    private func reconnect(pack: URL, cooldown: Duration = .zero) {
+    private func reconnect(pack: URL, cooldown: Duration = .zero, releasingCurrentTap: Bool = true) {
         supervision?.cancel()
         supervision = nil
         state = .reconnecting
-        logger.notice("Releasing the previous tap; waiting for a compatible audio path")
+        if releasingCurrentTap {
+            logger.notice("Releasing the previous tap; waiting for a compatible audio path")
+        } else {
+            logger.notice("Waiting for the initial system audio path")
+        }
         startupTask = Task {
             defer { startupTask = nil }
-            await worker.stop()
+            if releasingCurrentTap {
+                await worker.stop()
+            } else {
+                await worker.discardCachedRules()
+            }
             do {
+                try Task.checkCancellation()
                 if cooldown > .zero {
                     try await Task.sleep(for: cooldown)
                 }

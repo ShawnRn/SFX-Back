@@ -27,14 +27,20 @@ struct SoundWorkspace: View {
     let diagnostics: DiagnosticsModel
     let fileMoves: FileMoveSounds
     let alertReplacement: AlertReplacement
-    @Binding var packPath: String
+    let soundPacks: SoundPackSelection
 
     @State private var selection: Page? = .overview
-    @State private var pack: SoundPack?
     @State private var selectedPackSound: URL?
     @State private var singleSound: URL?
     @State private var showingPackPicker = false
-    @State private var packError: String?
+    @State private var pickerError: String?
+
+    private var pack: SoundPack? { soundPacks.pack }
+    private var packError: String? { pickerError ?? soundPacks.errorMessage }
+    private var packName: String? {
+        guard let pack else { return nil }
+        return soundPacks.isUsingBuiltIn ? String(localized: "内置复古音效包") : pack.folder.lastPathComponent
+    }
 
     var body: some View {
         let page = selection ?? .overview
@@ -53,22 +59,14 @@ struct SoundWorkspace: View {
         .fileImporter(isPresented: $showingPackPicker, allowedContentTypes: [.folder]) { result in
             do {
                 let folder = try result.get()
-                try loadPack(folder)
-                packPath = folder.path(percentEncoded: false)
+                pickerError = nil
+                soundPacks.importPack(folder)
+                if soundPacks.errorMessage == nil { resetPreviewSelection() }
             } catch {
-                packError = "无法打开音效包。\(error.localizedDescription)"
+                pickerError = "无法打开音效包。\(error.localizedDescription)"
             }
         }
-        .task(id: packPath) {
-            guard !packPath.isEmpty else { return }
-            let folder = URL(filePath: packPath, directoryHint: .isDirectory).standardizedFileURL
-            guard pack?.folder != folder else { return }
-            do {
-                try loadPack(folder)
-            } catch {
-                packError = "无法打开上次使用的音效包，请重新选择。"
-            }
-        }
+        .onChange(of: pack?.folder, initial: true) { resetPreviewSelection() }
     }
 
     @ViewBuilder
@@ -77,16 +75,10 @@ struct SoundWorkspace: View {
         case .overview:
             overview
         case .library:
-            Form {
-                SoundPreviewSection(
-                    pack: pack, alertReplacement: alertReplacement, packError: packError, choosePack: choosePack,
-                    selectedPackSound: $selectedPackSound, singleSound: $singleSound
-                )
-            }
-            .formStyle(.grouped)
+            library
         case .advanced:
             Form {
-                FileMoveSection(model: fileMoves, diagnostics: diagnostics, packPath: packPath)
+                FileMoveSection(model: fileMoves, diagnostics: diagnostics, packPath: soundPacks.customPath)
                 DiagnosticsSection(model: diagnostics)
             }
             .formStyle(.grouped)
@@ -98,6 +90,17 @@ struct SoundWorkspace: View {
         }
     }
 
+    private var library: some View {
+        Form {
+            SoundPreviewSection(
+                pack: pack, packName: packName, alertReplacement: alertReplacement, packError: packError,
+                choosePack: choosePack, canRestoreBuiltIn: soundPacks.canRestoreBuiltIn, restoreBuiltIn: restoreBuiltIn,
+                selectedPackSound: $selectedPackSound, singleSound: $singleSound
+            )
+        }
+        .formStyle(.grouped)
+    }
+
     private var overview: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
@@ -105,7 +108,7 @@ struct SoundWorkspace: View {
                     Text("经典系统音效")
                         .font(.title2.bold())
                         .accessibilityAddTraits(.isHeader)
-                    Text("换回访达、截屏和废纸篓等场景的经典声音。")
+                    Text("为访达、截屏和废纸篓等场景换上复古音效。")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -125,8 +128,8 @@ struct SoundWorkspace: View {
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 3) {
                             Text("音效包").font(.headline)
-                            if let pack {
-                                Text(pack.folder.lastPathComponent)
+                            if let packName {
+                                Text(packName)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(2)
                             } else {
@@ -135,8 +138,11 @@ struct SoundWorkspace: View {
                         }
                         Spacer(minLength: 12)
                         if pack != nil {
-                            Button("更换…", action: choosePack)
-                                .accessibilityLabel("更换音效包")
+                            if soundPacks.canRestoreBuiltIn {
+                                Button("使用内置包", action: restoreBuiltIn)
+                            }
+                            Button("导入…", action: choosePack)
+                                .accessibilityLabel("导入音效包")
                             Button("试听") { selection = .library }
                                 .accessibilityLabel("试听音效包")
                         }
@@ -179,13 +185,13 @@ struct SoundWorkspace: View {
         showingPackPicker = true
     }
 
-    private func loadPack(_ folder: URL) throws {
-        let accessing = folder.startAccessingSecurityScopedResource()
-        defer { if accessing { folder.stopAccessingSecurityScopedResource() } }
-        let openedPack = try SoundPack(folder: folder)
-        pack = openedPack
-        selectedPackSound = openedPack.sounds.first?.url
+    private func restoreBuiltIn() {
+        pickerError = nil
+        soundPacks.restoreBuiltIn()
+    }
+
+    private func resetPreviewSelection() {
+        selectedPackSound = pack?.sounds.first?.url
         singleSound = nil
-        packError = nil
     }
 }

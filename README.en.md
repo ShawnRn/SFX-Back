@@ -2,24 +2,24 @@
 
 [简体中文](README.md) · English
 
-SFX Back is a macOS menu bar app that replaces sounds for screenshots, Finder operations, and the Trash with classic sounds that you provide. You can also change the default macOS alert sound separately.
+SFX Back is a macOS menu bar app that replaces sounds for screenshots, Finder operations, and the Trash with built-in original retro sounds or a pack you provide. You can also change the default macOS alert sound separately.
 
 ## Install and use
 
 The current build targets **Apple silicon Macs** running **macOS 27.0 or later**. Local builds use Xcode 27.2.
 
-Developer previews are available in [GitHub Releases](https://github.com/ShawnRn/SFX-Back/releases). The current download is ad-hoc signed and has not been notarized by Apple; macOS may refuse to run it. If so, we recommend building from source in Xcode. Sound packs are not distributed with the app.
+Download the [v0.1.1 developer preview](https://github.com/ShawnRn/SFX-Back/releases/tag/v0.1.1). The download is ad-hoc signed and has not been notarized by Apple; macOS may refuse to run it. If so, we recommend building from source in Xcode.
 
-1. Open `SFX-Back-0.1.0-arm64.dmg` and drag **SFX Back** to **Applications**.
-2. Open the app, choose a sound pack folder in **Overview (概览)**, and turn on **Automatic replacement (自动替换)**.
+1. Open `SFX-Back-0.1.1-arm64.dmg` and drag **SFX Back** to **Applications**.
+2. Open the app and turn on **Automatic replacement (自动替换)** in **Overview (概览)**. No pack import is required. If you upgrade, any previously selected pack that is still accessible remains selected.
 3. If macOS asks, allow system audio recording for SFX Back. Replacement continues in the menu bar after you close the window. You can stop it from Overview or the menu bar.
 4. Expand **Supported events (支持的场景)** to see the mappings for your current pack. Use **Sound Library (音效库)** to preview files, set a system alert, or restore the previous alert.
 
 SFX Back checks system audio recording permission when you start interface sound replacement or explicitly start audio diagnostics. Recognition runs in memory using Core Audio. The diagnostics panel displays audio levels and counts.
 
-## Prepare a sound pack
+## Optional: Import your own sound pack
 
-Choose your own local sounds after installing the app. From a macOS Catalina system volume you can access, copy the two directories below, then select the folder containing both of them in SFX Back. Keep the subdirectories and filenames inside `SystemSounds` so the built-in mappings can find them.
+The [built-in retro pack](SFXBack/Resources/RetroSoundPack/PROVENANCE.md) is originally synthesized and does not contain Apple recordings. To use your own macOS Catalina sounds, copy the two directories below from a system volume you can access, then choose **Import (导入…)** and select the folder containing both. Keep the subdirectories and filenames inside `SystemSounds` so the built-in mappings can find them. Choose **Use built-in pack (使用内置包)** to switch back. Changes take effect the next time you enable automatic replacement.
 
 | Source directory | Destination inside your sound pack |
 | --- | --- |

@@ -1,4 +1,66 @@
 import Foundation
+import Observation
+
+/// An empty saved path means “use the app's default”, never an absolute bundle path.
+@MainActor
+@Observable
+final class SoundPackSelection {
+    private static let preferenceKey = "soundPackPath"
+    private let preferences: UserDefaults
+    private let builtInPack: SoundPack?
+    private(set) var pack: SoundPack?
+    private(set) var errorMessage: String?
+
+    var isUsingBuiltIn: Bool { pack?.folder != nil && pack?.folder == builtInPack?.folder }
+    var canRestoreBuiltIn: Bool { builtInPack != nil && !isUsingBuiltIn }
+    var customPath: String { isUsingBuiltIn ? "" : (pack?.folder.path ?? "") }
+
+    init(preferences: UserDefaults = .standard, bundle: Bundle = .main) {
+        self.preferences = preferences
+        builtInPack = bundle.url(forResource: "RetroSoundPack", withExtension: nil)
+            .flatMap { try? SoundPack(folder: $0) }
+        pack = builtInPack
+        if let path = preferences.string(forKey: Self.preferenceKey), !path.isEmpty {
+            do {
+                pack = try Self.open(URL(filePath: path, directoryHint: .isDirectory))
+            } catch {
+                errorMessage = builtInPack == nil
+                    ? "无法打开上次使用的音效包，请重新选择。"
+                    : "无法打开上次使用的音效包，已使用内置复古音效包。"
+            }
+        } else if builtInPack == nil {
+            errorMessage = "未找到内置音效包，请选择一个音效包。"
+        }
+    }
+
+    func importPack(_ folder: URL) {
+        do {
+            let imported = try Self.open(folder)
+            pack = imported
+            if !isUsingBuiltIn {
+                preferences.set(imported.folder.path, forKey: Self.preferenceKey)
+            } else {
+                preferences.removeObject(forKey: Self.preferenceKey)
+            }
+            errorMessage = nil
+        } catch {
+            errorMessage = String(localized: "无法打开音效包。\(error.localizedDescription)")
+        }
+    }
+
+    func restoreBuiltIn() {
+        guard let builtInPack else { return }
+        pack = builtInPack
+        preferences.removeObject(forKey: Self.preferenceKey)
+        errorMessage = nil
+    }
+
+    private static func open(_ folder: URL) throws -> SoundPack {
+        let accessing = folder.startAccessingSecurityScopedResource()
+        defer { if accessing { folder.stopAccessingSecurityScopedResource() } }
+        return try SoundPack(folder: folder)
+    }
+}
 
 struct SoundPack {
     struct Sound: Identifiable {

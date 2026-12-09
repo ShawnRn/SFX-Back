@@ -10,7 +10,7 @@
 | `Reference - Current Alerts` | [extratone/macOSsystemsounds](https://github.com/extratone/macOSsystemsounds/tree/f3e8dcd8d2318d099ade479ad1b9778ce4e65cc7/aiff) 的 14 个独立 AIFF。它们和本机 macOS 27.2.1 `/System/Library/Sounds/` 中的同名文件逐字节相同，作为现代提示音对照。 |
 | `Mac OS 9 Platinum - Finder` | [EHowardHill/Mac-OS-9-Platinum-Sounds](https://github.com/EHowardHill/Mac-OS-9-Platinum-Sounds/tree/c9a3f234c46494651a92b16b4632ffdf19daa4f3/wav) 导出的两份 WAV。原资源 ID 为 `fdrp`（Receive Drop）和 `fcpd`（Copy Done）。两份都是独立的 Mac OS 9 主题候选，[事件对应表](https://github.com/eploko/PlatinumSnd.spoon/blob/602f2eaa60387f42cef1cda7c235f31fe0150588/docs/sound-decode.md)。 |
 
-音频素材存放在项目忽略的 `LocalSoundPacks/` 目录。Xcode 目标仅引用 App 自己的源码和资源。
+上述本地素材存放在项目忽略的 `LocalSoundPacks/` 目录，不进 Git 或安装包。App 默认使用独立合成的[原创复古音效包](SFXBack/Resources/RetroSoundPack/PROVENANCE.md)，不包含 Apple 原版录音。
 
 ## Catalina 界面音效
 

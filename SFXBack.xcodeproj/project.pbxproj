@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A81C320F46E8442AB49C5D10 /* RetroSoundPack in Resources */ = {isa = PBXBuildFile; fileRef = A81C320F46E8442AB49C5D11 /* RetroSoundPack */; };
 		2D1AE2B5FBFAF0103449C3B9 /* DiagnosticsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD28F69146F94844EB6DFFBD /* DiagnosticsModel.swift */; };
 		4EEA4DCFAA07E0CC0CB4D44B /* PeakMeter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 379F287368824AC6C53F633A /* PeakMeter.swift */; };
 		60BE6EB169DD61E5AC1CE8EA /* AudioProcess.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D7BDDF659A1F233BCE98AED /* AudioProcess.swift */; };
@@ -29,6 +30,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		A81C320F46E8442AB49C5D11 /* RetroSoundPack */ = {isa = PBXFileReference; lastKnownFileType = folder; name = RetroSoundPack; path = Resources/RetroSoundPack; sourceTree = "<group>"; };
 		379F287368824AC6C53F633A /* PeakMeter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeakMeter.swift; sourceTree = "<group>"; };
 		4A4C12BE782A4727F500FBF4 /* ProcessTap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProcessTap.swift; sourceTree = "<group>"; };
 		7251AB4E4FA009B3471C4FF4 /* SFXBack.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SFXBack.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -63,6 +65,7 @@
 				4EC6CDB9AB0ECF283F3BEF59 /* Diagnostics */,
 				328D680089CE4D8FAE440030 /* FileMoves */,
 				EE836D1C6EA5895902D8B458 /* Preview */,
+				A81C320F46E8442AB49C5D11 /* RetroSoundPack */,
 			);
 			path = SFXBack;
 			sourceTree = "<group>";
@@ -130,6 +133,7 @@
 			buildConfigurationList = 5C958A3AAFA361CD2F47CAC4 /* Build configuration list for PBXNativeTarget "SFXBack" */;
 			buildPhases = (
 				D7593DAE9DEE7EFCCD466F45 /* Sources */,
+				A81C320F46E8442AB49C5D12 /* Resources */,
 			);
 			buildRules = (
 			);
@@ -175,6 +179,17 @@
 		};
 /* End PBXProject section */
 
+/* Begin PBXResourcesBuildPhase section */
+		A81C320F46E8442AB49C5D12 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A81C320F46E8442AB49C5D10 /* RetroSoundPack in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
 /* Begin PBXSourcesBuildPhase section */
 		D7593DAE9DEE7EFCCD466F45 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
@@ -211,14 +226,14 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = SFXBack/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.shawnrain.sfxback;
 				PRODUCT_NAME = "SFX Back";
 				SDKROOT = macosx;
@@ -231,14 +246,14 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = SFXBack/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.shawnrain.sfxback;
 				PRODUCT_NAME = "SFX Back";
 				SDKROOT = macosx;

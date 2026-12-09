@@ -6,14 +6,14 @@ struct SFXBackApp: App {
     @State private var alertReplacement = AlertReplacement()
     @State private var diagnostics = DiagnosticsModel()
     @State private var fileMoves = FileMoveSounds()
-    @AppStorage("soundPackPath") private var soundPackPath = ""
+    @State private var soundPacks = SoundPackSelection()
     @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
         Window("SFX Back", id: "diagnostics") {
             SoundWorkspace(
                 diagnostics: diagnostics, fileMoves: fileMoves, alertReplacement: alertReplacement,
-                packPath: $soundPackPath
+                soundPacks: soundPacks
             )
             .frame(minWidth: 620, minHeight: 420)
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -36,9 +36,9 @@ struct SFXBackApp: App {
                 Button(diagnostics.isReplacing ? "停用自动替换" : "停止音频诊断") {
                     diagnostics.stop()
                 }
-            } else if !soundPackPath.isEmpty {
+            } else if let folder = soundPacks.pack?.folder {
                 Button("启用自动替换") {
-                    diagnostics.startReplacement(pack: URL(filePath: soundPackPath, directoryHint: .isDirectory))
+                    diagnostics.startReplacement(pack: folder)
                 }
                 .disabled(diagnostics.isBusy)
             }
